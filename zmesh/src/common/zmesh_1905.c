@@ -1369,8 +1369,16 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 		struct zmesh_radio_ir *r = &node->radios[ri];
 		if (!r->present)
 			continue;
-		if (r->band == 0U && r->channel > 14U)
-			r->band = 1U;
+		/* Stock EasyMesh agents (e.g. Realtek TYFCA1) can advertise a
+		 * 2.4G radio with an opclass list that also matches 5G, leaving
+		 * band=1 for both radios. The live channel is authoritative for
+		 * 2.4G/5G; keep 6G (band 2) untouched. */
+		if (r->band != 2U && r->channel > 0U) {
+			if (r->channel <= 14U)
+				r->band = 0U;
+			else
+				r->band = 1U;
+		}
 		if (r->bw_mhz == 0U)
 			r->bw_mhz = (r->band == 0U) ? 20U : 80U;
 		if (!r->htmode[0])
