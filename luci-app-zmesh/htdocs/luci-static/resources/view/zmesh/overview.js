@@ -47,7 +47,7 @@ return view.extend({
 		var evs = Array.isArray(re.recent_events) ? re.recent_events : [];
 		var eff11r = !!re.effective_11r;
 		var mode11r = String(re.roam_11r_mode || 'auto');
-		var mdid = String(re.mdid || '5a4d').toUpperCase();
+		var mdid = String(re.mdid || '5878').toUpperCase();
 		var reactiveMig = Number(dp.reactive_migrations || 0);
 		var idemSupp = Number(dp.idem_suppressed || 0);
 		var fdbFlushes = Number(dp.fdb_flushes || 0);

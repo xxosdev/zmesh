@@ -129,9 +129,9 @@ function hmac_sha256_trunc128_hex(key_str, msg_str) {
 }
 
 function normalize_mdid_hex4(raw_mdid) {
-	let m = lc(trim('' + (raw_mdid || '5a4d')));
+	let m = lc(trim('' + (raw_mdid || '5878')));
 	if (!match(m, /^[0-9a-f]{4}$/) || m == '0000')
-		m = '5a4d';
+		m = '5878';
 	return m;
 }
 

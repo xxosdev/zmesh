@@ -399,7 +399,7 @@ static void init_default_roam_cfg(struct zmeshd_roam_cfg *rc)
 	rc->roam_11k            = true;
 	rc->roam_11v            = true;
 	rc->roam_11r_mode       = ZMESH_11R_AUTO;
-	rc->mobility_domain     = 0x5A4DU;
+	rc->mobility_domain     = 0x5878U;
 	rc->ft_over_ds          = false;
 	rc->roam_rssi_2g        = -78;
 	rc->roam_rssi_5g        = -74;
@@ -2657,7 +2657,7 @@ static void zmeshd_load_cluster_ft_state(struct zmeshd_state *st)
 ZMESH_NOINLINE
 static void zmeshd_write_ft_json_files(struct zmeshd_state *st)
 {
-	uint16_t mdid = st->roam_cfg.mobility_domain ? st->roam_cfg.mobility_domain : 0x5A4DU;
+	uint16_t mdid = st->roam_cfg.mobility_domain ? st->roam_cfg.mobility_domain : 0x5878U;
 	char ereason[96], tmp[192];
 	FILE *fp;
 
@@ -2749,7 +2749,7 @@ static void zmeshd_reconcile_ft_state(struct zmeshd_state *st, uint64_t now_ms)
 	if (!st || st->role == ZMESH_ROLE_AGENT)
 		return;
 
-	mdid = st->roam_cfg.mobility_domain ? st->roam_cfg.mobility_domain : 0x5A4DU;
+	mdid = st->roam_cfg.mobility_domain ? st->roam_cfg.mobility_domain : 0x5878U;
 	enc_allows_ft = ((st->intent.akm_mask & (ZMESH_AKM_OPEN | ZMESH_AKM_OWE)) == 0U);
 
 	for (i = 0U; i < st->node_count && i < ZMESH_MAX_NODES; ++i) {
@@ -5315,7 +5315,7 @@ static void format_roam_status_json(struct zmeshd_state *st, char *out, size_t o
 	if (!st || !out || out_sz < 256U)
 		return;
 	zmeshd_reconcile_ft_state(st, zmesh_mono_ms());
-	mdid = st->roam_cfg.mobility_domain ? st->roam_cfg.mobility_domain : 0x5A4DU;
+	mdid = st->roam_cfg.mobility_domain ? st->roam_cfg.mobility_domain : 0x5878U;
 	zmesh_json_escape(ereason, sizeof(ereason), st->ft_block_reason);
 	for (i = 0U; i < ZMESH_STA_CACHE_SLOTS; ++i) {
 		if (st->roam.sta_cache[i].used)
@@ -5960,7 +5960,7 @@ static struct zmeshd_state *zmeshd_state_alloc(void)
 	st->intent.band_steering = true;
 	st->intent.roam_11k = true;
 	st->intent.roam_11v = true;
-	st->intent.mdid = 0x5A4DU;
+	st->intent.mdid = 0x5878U;
 
 	zmeshd_datapath_init(&st->dp, st->bridge, st->roam_cfg.fast_roam_offload);
 	st->dp.ignore_mac_cb = dp_should_ignore_mac;

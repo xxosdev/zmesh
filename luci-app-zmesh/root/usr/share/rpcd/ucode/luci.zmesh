@@ -2718,7 +2718,7 @@ const methods = {
 					return {
 						effective_11r: ('effective_11r' in rt) ? !!rt.effective_11r : (mode != '0'),
 						roam_11r_mode: rt.roam_11r_mode || mode,
-						mdid: rt.mdid || (g.mobility_domain || '5a4d'),
+						mdid: rt.mdid || (g.mobility_domain || '5878'),
 						has_hetero_nodes: !!rt.has_hetero_nodes,
 						ft_block_reason: rt.ft_block_reason || (mode == '0' ? 'disabled_by_config' : 'none'),
 						roam_11k: g.roam_11k != '0',
@@ -2767,7 +2767,7 @@ const methods = {
 				ok: true,
 				effective_11r: ('effective_11r' in rt) ? !!rt.effective_11r : (mode != '0'),
 				roam_11r_mode: rt.roam_11r_mode || mode,
-				mdid: rt.mdid || (g.mobility_domain || '5a4d'),
+				mdid: rt.mdid || (g.mobility_domain || '5878'),
 				has_hetero_nodes: !!rt.has_hetero_nodes,
 				ft_block_reason: rt.ft_block_reason || (mode == '0' ? 'disabled_by_config' : 'none'),
 				roam_11k: g.roam_11k != '0',
@@ -2915,7 +2915,7 @@ const methods = {
 					const rm = lc(trim('' + (g.roam_11r ?? g.ieee80211r ?? 'auto')));
 					return !(rm == '0' || rm == 'false');
 				})(),
-				mobility_domain: g.mobility_domain || '5a4d',
+				mobility_domain: g.mobility_domain || '5878',
 				ft_over_ds: g.ft_over_ds == '1',
 				ieee80211k: opt_bool(g, 'roam_11k', 'ieee80211k', true),
 				ieee80211v: opt_bool(g, 'roam_11v', 'ieee80211v', true),
@@ -2938,7 +2938,7 @@ const methods = {
 				backhaul_mode: g.backhaul_mode || 'auto',
 				backhaul_band: g.backhaul_band || '5g',
 				backhaul_channel: g.backhaul_channel || '36',
-				mesh_id: g.mesh_id || 'ZMesh-11S-BACKHAUL',
+				mesh_id: g.mesh_id || 'XxMesh-11S-BACKHAUL',
 				mesh_key: g.mesh_key || '',
 				mesh_rssi_threshold: +(g.mesh_rssi_threshold || -78),
 				fast_roam_offload: opt_bool(g, 'fast_roam_offload', 'woe_offload', true),
@@ -3559,9 +3559,9 @@ const methods = {
 		args: { payload: {} },
 		call: function(req) {
 			const p = (type(req.args?.payload) == 'object') ? req.args.payload : {};
-			const md = lc('' + (p.mobility_domain ?? '5a4d'));
+			const md = lc('' + (p.mobility_domain ?? '5878'));
 			if (!match(md, /^[0-9a-f]{4}$/))
-				return { ok: false, error: 'Mobility Domain 必须为 4 位十六进制字符（例如 5a4d）' };
+				return { ok: false, error: 'Mobility Domain 必须为 4 位十六进制字符（例如 5878）' };
 
 			const r2g = +(p.roam_rssi_2g ?? -78);
 			const r5g = +(p.roam_rssi_5g ?? p.roam_rssi_threshold ?? p.rssi_steer_threshold ?? -74);
@@ -3608,7 +3608,7 @@ const methods = {
 			if (length(mkey) > 0 && (length(mkey) < 8 || length(mkey) > 63))
 				return { ok: false, error: '802.11s 回程 SAE 密钥长度需为 8..63 个字符（留空则保持原密钥）' };
 
-			const mid = clean_text(p.mesh_id || 'ZMesh-11S-BACKHAUL', 32);
+			const mid = clean_text(p.mesh_id || 'XxMesh-11S-BACKHAUL', 32);
 			if (length(mid) < 1)
 				return { ok: false, error: '802.11s Mesh ID 不能为空' };
 

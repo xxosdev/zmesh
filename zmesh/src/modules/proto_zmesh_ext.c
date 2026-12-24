@@ -197,7 +197,7 @@ static zmesh_err_t zmesh_ext_lower_intent(const struct zmesh_node_ir *target,
 		struct zmesh_ext_ft_config_msg ftm;
 		memset(&ftm, 0, sizeof(ftm));
 		ftm.enable   = intent->roam_11r;
-		ftm.mdid     = intent->mdid ? intent->mdid : 0x5A4DU;
+		ftm.mdid     = intent->mdid ? intent->mdid : 0x5878U;
 		ftm.ft_flags = 0U;
 		(void)zmesh_ext_put_ft_config(&w, &ftm, 0U);
 	}
@@ -343,7 +343,7 @@ static zmesh_err_t zmesh_ext_exec_action(const struct zmesh_mod_host_api *host,
 
 		memset(&ftm, 0, sizeof(ftm));
 		ftm.enable   = act->ft_enable;
-		ftm.mdid     = act->mdid ? act->mdid : 0x5A4DU;
+		ftm.mdid     = act->mdid ? act->mdid : 0x5878U;
 		ftm.ft_flags = 0U; /* ft_over_ds = 0 */
 
 		zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_VENDOR_SPECIFIC,

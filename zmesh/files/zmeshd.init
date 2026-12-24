@@ -51,7 +51,7 @@ generate_json_config() {
 	config_get_bool roam_11k global roam_11k 1
 	config_get_bool roam_11v global roam_11v 1
 	config_get roam_11r global roam_11r 'auto'
-	config_get mobility_domain global mobility_domain '5a4d'
+	config_get mobility_domain global mobility_domain '5878'
 	config_get_bool ft_over_ds global ft_over_ds 0
 	config_get roam_rssi_2g global roam_rssi_2g '-78'
 	config_get roam_rssi_5g global roam_rssi_5g '-74'

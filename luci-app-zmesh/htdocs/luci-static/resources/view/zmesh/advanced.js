@@ -56,7 +56,7 @@ return view.extend({
 			E('option', { 'value': '0', 'selected': cur11rMode === '0' ? 'selected' : null }, _('Disabled (802.11k/v Compatibility Mode)')),
 			E('option', { 'value': '1', 'selected': cur11rMode === '1' ? 'selected' : null }, _('Force Enabled (Homogeneous White-Box Only)'))
 		]);
-		var mdIn = E('input', { 'class': 'zmesh-input', 'value': cfg.mobility_domain || '5a4d', 'maxlength': '4', 'disabled': disAttr });
+		var mdIn = E('input', { 'class': 'zmesh-input', 'value': cfg.mobility_domain || '5878', 'maxlength': '4', 'disabled': disAttr });
 		var ftDsSel = E('select', { 'class': 'zmesh-select', 'disabled': disAttr }, [
 			E('option', { 'value': '0', 'selected': !cfg.ft_over_ds ? 'selected' : null }, _('FT-over-Air (Default)')),
 			E('option', { 'value': '1', 'selected': cfg.ft_over_ds ? 'selected' : null }, 'FT-over-DS')
@@ -98,7 +98,7 @@ return view.extend({
 				return E('option', { 'value': c, 'selected': String(cfg.backhaul_channel || '36') === c ? 'selected' : null },
 					(_('5G Channel') + ' ') + c + (isDfs ? ' (DFS)' : ''));
 			}));
-		var meshIdIn = E('input', { 'class': 'zmesh-input', 'value': cfg.mesh_id || 'ZMESH-11S-BACKHAUL', 'disabled': disAttr });
+		var meshIdIn = E('input', { 'class': 'zmesh-input', 'value': cfg.mesh_id || 'XxMesh-11S-BACKHAUL', 'disabled': disAttr });
 		var meshKeyIn = E('input', { 'class': 'zmesh-input', 'type': 'password', 'value': cfg.mesh_key || '', 'placeholder': _('8~63 character key; leave empty to keep current'), 'disabled': disAttr });
 		var meshRssiIn = E('input', { 'class': 'zmesh-input', 'type': 'number', 'min': '-95', 'max': '-40', 'value': String(cfg.mesh_rssi_threshold || -78), 'disabled': disAttr });
 		var marketSignIn = E('input', { 'class': 'zmesh-input', 'value': cfg.market_sign || '8000', 'maxlength': '16', 'disabled': disAttr });

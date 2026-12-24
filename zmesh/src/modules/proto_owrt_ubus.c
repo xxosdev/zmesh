@@ -1099,7 +1099,7 @@ static bool build_ubus_http_req(struct owrt_peer *p,
 			bool can_ft = p->ft_enabled && strcmp(enc, "none") != 0 &&
 				      strlen(eff_pass) >= 8U;
 			bool is_sae = (strcmp(enc, "sae") == 0 || strcmp(enc, "sae-mixed") == 0);
-			uint16_t mdid = p->ft_mdid ? p->ft_mdid : 0x5A4DU;
+			uint16_t mdid = p->ft_mdid ? p->ft_mdid : 0x5878U;
 			if (can_ft && is_sae) {
 				char kh[33];
 				if (zmesh_derive_ft_kh_key(eff_pass, mdid, eff_ssid, kh)) {
@@ -3107,7 +3107,7 @@ static zmesh_err_t owrt_ubus_exec_action(const struct zmesh_mod_host_api *host,
 	case ZMESH_ACT_SYNC_FT:
 		p->ft_state_known = true;
 		p->ft_enabled = act->ft_enable;
-		p->ft_mdid = act->mdid ? act->mdid : 0x5A4DU;
+		p->ft_mdid = act->mdid ? act->mdid : 0x5878U;
 		p->pending_sync = true;
 		p->next_allowed_ms = 0ULL;
 		drive_peer(host, target);
