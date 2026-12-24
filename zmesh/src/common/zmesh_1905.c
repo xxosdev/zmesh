@@ -1306,15 +1306,18 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 						r->txpower = txp;
 					pos += nno;
 				}
-				if (has_6g)
-					r->band = 2U;
-				else if (has_5g && !has_2g)
-					r->band = 1U;
-				else if (has_2g && !has_5g)
-					r->band = 0U;
-				/* Ambiguous 0x85 (both 2.4G and 5G opclasses on one
-				 * radio, seen on stock Realtek TYFCA1): keep the
-				 * band learned from WSC M1 RF Bands or live channel. */
+				if (!r->band_locked) {
+					if (has_6g)
+						r->band = 2U;
+					else if (has_5g && !has_2g)
+						r->band = 1U;
+					else if (has_2g && !has_5g)
+						r->band = 0U;
+					/* Ambiguous 0x85 (both 2.4G and 5G
+					 * opclasses on one radio, seen on stock
+					 * Realtek TYFCA1): keep the band learned
+					 * from WSC M1 RF Bands or live channel. */
+				}
 				if (r->bw_mhz == 0U && max_bw > 0U)
 					r->bw_mhz = max_bw;
 				if (!r->htmode[0] && r->bw_mhz > 0U)
@@ -1335,12 +1338,20 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 					uint8_t ch = t->val[pos + 1U];
 					uint16_t bw = opclass_to_bw_mhz(oc);
 					pos += 2U;
-					if (oc >= 131U && oc <= 137U)
-						r->band = 2U;
-					else if (oc >= 115U && oc <= 130U)
-						r->band = 1U;
-					else if (oc >= 81U && oc <= 84U)
-						r->band = 0U;
+					if (ch > 0U) {
+						if (ch <= 14U)
+							r->band = 0U;
+						else
+							r->band = 1U;
+						r->band_locked = 1U;
+					} else if (!r->band_locked) {
+						if (oc >= 131U && oc <= 137U)
+							r->band = 2U;
+						else if (oc >= 115U && oc <= 130U)
+							r->band = 1U;
+						else if (oc >= 81U && oc <= 84U)
+							r->band = 0U;
+					}
 					if (ch > 0U && r->channel == 0U)
 						r->channel = ch;
 					if (bw > best_bw)
@@ -1381,6 +1392,7 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 				r->band = 0U;
 			else
 				r->band = 1U;
+			r->band_locked = 1U;
 		}
 		if (r->bw_mhz == 0U)
 			r->bw_mhz = (r->band == 0U) ? 20U : 80U;
