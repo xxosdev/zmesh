@@ -2092,3 +2092,15 @@ msgstr "XxEasyMesh（Xx协议扩展）"
 
 msgid "Independent original-firmware extension driver: H3C HL202-DU MTK Turnkey M2/registration, Realtek TYFCA1 explicit 0x8B channel sync, 0x8006 radio actions; future vendor protocols live here"
 msgstr "独立原厂扩展驱动：H3C HL202-DU MTK Turnkey M2/注册流程、Realtek TYFCA1 显式 0x8B 信道同步、0x8006 射频操作；后续原厂协议统一放这里"
+
+msgid "2.4G Channel Width"
+msgstr "2.4G 频宽"
+
+msgid "5G Channel Width"
+msgstr "5G 频宽"
+
+msgid "Follow Current (No Override)"
+msgstr "跟随当前（不覆盖）"
+
+msgid "160/320 MHz requires a compatible 5 GHz channel block; some devices or channels fall back to 80 MHz."
+msgstr "160/320 MHz 需要兼容的 5G 信道块；部分设备或信道会自动回退到 80 MHz。"

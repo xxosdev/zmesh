@@ -1903,3 +1903,15 @@ msgstr ""
 
 msgid "Settings saved. Reboot required for mt7915e WOE offload change to take effect."
 msgstr ""
+
+msgid "2.4G Channel Width"
+msgstr ""
+
+msgid "5G Channel Width"
+msgstr ""
+
+msgid "Follow Current (No Override)"
+msgstr ""
+
+msgid "160/320 MHz requires a compatible 5 GHz channel block; some devices or channels fall back to 80 MHz."
+msgstr ""
