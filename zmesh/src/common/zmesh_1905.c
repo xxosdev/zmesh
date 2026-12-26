@@ -1331,14 +1331,27 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 				size_t pos = 7U;
 				uint8_t oi;
 				uint16_t best_bw = 0U;
+				uint8_t primary_ch = 0U;
+				uint8_t fallback_ch = 0U;
+				uint8_t oc128_ch = 0U;
 
 				r->present = true;
 				for (oi = 0U; oi < noc && pos + 2U <= t->len; ++oi) {
 					uint8_t oc = t->val[pos];
 					uint8_t ch = t->val[pos + 1U];
 					uint16_t bw = opclass_to_bw_mhz(oc);
+					if (oc == 128U && ch > 0U)
+						oc128_ch = ch;
+					/* Agents like ZTE emit op=130 (80+80) alongside op=128 (80)
+					 * with the same single center channel when operating at 80 MHz. */
+					if (oc == 130U && oc128_ch > 0U && ch == oc128_ch)
+						bw = 80U;
 					pos += 2U;
 					if (ch > 0U) {
+						if (fallback_ch == 0U)
+							fallback_ch = ch;
+						if (bw == 20U && primary_ch == 0U)
+							primary_ch = ch;
 						if (!r->band_locked) {
 							if (oc >= 131U && oc <= 137U)
 								r->band = 2U; /* 6 GHz channel 1 is not 2.4 GHz */
@@ -1356,11 +1369,16 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 						else if (oc >= 81U && oc <= 84U)
 							r->band = 0U;
 					}
-					if (ch > 0U && r->channel == 0U)
-						r->channel = ch;
 					if (bw > best_bw)
 						best_bw = bw;
 				}
+				/* Prefer the 20 MHz primary channel when an agent lists the
+				 * 80/160 MHz center channel first (e.g. ZTE reports op=128/ch=155
+				 * before op=124/ch=149). */
+				if (primary_ch > 0U)
+					r->channel = primary_ch;
+				else if (fallback_ch > 0U && r->channel == 0U)
+					r->channel = fallback_ch;
 				if (best_bw > 0U) {
 					r->bw_mhz = best_bw;
 					fill_radio_htmode(r, 0U);
