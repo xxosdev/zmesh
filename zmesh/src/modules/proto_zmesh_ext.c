@@ -121,6 +121,8 @@ static zmesh_err_t zmesh_ext_decode(const struct zmesh_rx_frame *rx,
 				ev->node.caps_mask |= ZMESH_CAP_LED;
 			if (caps.caps_bitmap & ZMESH_EXT_CAP_LED_STATE_VALID)
 				ev->node.light_state = (caps.caps_bitmap & ZMESH_EXT_CAP_LED_STATE_ON) ? 1 : 0;
+			if (caps.caps_bitmap & ZMESH_EXT_CAP_BEACON_REPORT)
+				ev->node.caps_mask |= ZMESH_CAP_BEACON_REPORT;
 			if (caps.caps_bitmap & ZMESH_EXT_CAP_LOCATE)
 				ev->node.caps_mask |= ZMESH_CAP_LOCATE;
 			if (caps.caps_bitmap & ZMESH_EXT_CAP_REBOOT)

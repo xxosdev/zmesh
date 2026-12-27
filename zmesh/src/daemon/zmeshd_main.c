@@ -3351,7 +3351,8 @@ static void zmeshd_run_beacon_probe_tick(struct zmeshd_state *st, uint64_t now_m
 	} else if (st->net.l2_active) {
 		size_t ni = (size_t)(best_slot - 1U);
 		if (ni < st->node_count && st->nodes[ni].online &&
-		    strcmp(st->nodes[ni].proto_id, "zmesh_ext") == 0) {
+		    strcmp(st->nodes[ni].proto_id, "zmesh_ext") == 0 &&
+		    (st->nodes[ni].caps_mask & ZMESH_CAP_BEACON_REPORT) != 0U) {
 			struct zmesh_cmdu_writer w;
 			size_t ql = 0U;
 			zmesh_cmdu_init(&w, st->tx_frag_buf, sizeof(st->tx_frag_buf),

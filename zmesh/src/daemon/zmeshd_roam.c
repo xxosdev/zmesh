@@ -96,6 +96,16 @@ zmeshd_roam_find_sta_const(const struct zmeshd_roam_engine *eng, const uint8_t s
 	return NULL;
 }
 
+static void roam_clear_beacon_cache(struct zmesh_sta_track_entry *e)
+{
+	if (!e)
+		return;
+	memset(e->nbr_meas, 0, sizeof(e->nbr_meas));
+	e->last_bcn_req_ms = 0ULL;
+	e->next_bcn_cand_idx = 0U;
+	e->bcn_empty_streak = 0U;
+}
+
 static struct zmesh_sta_track_entry *
 find_or_alloc_sta_lru(struct zmeshd_roam_engine *eng, const uint8_t sta_mac[6], uint64_t now_ms)
 {
@@ -242,6 +252,7 @@ zmeshd_roam_observe_sta(struct zmeshd_roam_engine *eng,
 		e->btm_dp_accept_ms = 0ULL;
 		e->btm_failed_until_ms = 0ULL;
 		memset(e->btm_failed_bssid, 0, 6U);
+		roam_clear_beacon_cache(e);
 		if (e->btm_inflight) {
 			e->btm_inflight = false;
 			e->reject_streak = 0U;
@@ -283,6 +294,7 @@ zmeshd_roam_observe_sta(struct zmeshd_roam_engine *eng,
 			e->btm_dp_accept_ms = 0ULL;
 			e->btm_failed_until_ms = 0ULL;
 			memset(e->btm_failed_bssid, 0, 6U);
+			roam_clear_beacon_cache(e);
 			if (e->btm_inflight) {
 				e->btm_inflight = false;
 				e->reject_streak = 0U;
