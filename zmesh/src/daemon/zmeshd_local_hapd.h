@@ -36,6 +36,12 @@ typedef void (*zmeshd_hapd_btm_resp_fn)(const uint8_t sta_mac[6],
 					const uint8_t target_bssid[6],
 					void *ctx);
 
+typedef void (*zmeshd_hapd_beacon_resp_fn)(const uint8_t sta_mac[6],
+					   const uint8_t bssid[6],
+					   int8_t rssi_dbm,
+					   uint8_t channel,
+					   void *ctx);
+
 struct zmeshd_hapd_vap {
 	bool     active;
 	bool     attached;
@@ -66,6 +72,12 @@ struct zmeshd_local_hapd {
 	char                    rx_buf[2048];
 	char                    sta_buf[2048];
 
+	/* Async QCA wifitool 802.11k beacon report harvest state */
+	bool                    pending_bcn_active;
+	char                    pending_bcn_ifname[16];
+	uint8_t                 pending_bcn_sta[6];
+	uint64_t                pending_bcn_due_ms;
+
 	/* Counters */
 	uint64_t                nr_set_calls;
 	uint64_t                nr_remove_calls;
@@ -74,8 +86,9 @@ struct zmeshd_local_hapd {
 
 	/* Event callbacks */
 	zmeshd_hapd_sta_ev_fn   on_sta_ev;
-	zmeshd_hapd_btm_resp_fn on_btm_resp;
-	void                   *cb_ctx;
+	zmeshd_hapd_btm_resp_fn    on_btm_resp;
+	zmeshd_hapd_beacon_resp_fn on_beacon_resp;
+	void                      *cb_ctx;
 };
 
 void zmeshd_local_hapd_init(struct zmeshd_local_hapd *lh,
@@ -110,11 +123,20 @@ zmesh_err_t zmeshd_local_hapd_sync_neighbors(struct zmeshd_local_hapd *lh,
 zmesh_err_t zmeshd_local_hapd_send_btm(struct zmeshd_local_hapd *lh,
 				       const struct zmesh_roam_req_ir *req);
 
+/* Send 802.11k REQ_BEACON measurement request to a locally associated STA */
+zmesh_err_t zmeshd_local_hapd_req_beacon(struct zmeshd_local_hapd *lh,
+					 const struct zmesh_beacon_req_ir *req);
+
 /* Evict a ghost/roamed STA from local hostapd VAP(s) and local client cache */
 zmesh_err_t zmeshd_local_hapd_del_client(struct zmeshd_local_hapd *lh,
 					 const char *opt_ifname,
 					 const uint8_t opt_bssid[6],
 					 const uint8_t sta_mac[6]);
+
+/* Overlay true QSDK RSSI/rates from `wlanconfig <ifname> list sta` output */
+void zmeshd_local_hapd_overlay_wlanconfig(const char *text,
+					  struct zmesh_client_ir *clients,
+					  size_t count);
 
 /* Encode raw SSID bytes as lowercase hex string (immune to spaces, quotes & UTF-8; FG-ZRM-22) */
 void zmesh_ssid_to_hex(const char *ssid, char *hex_out, size_t hex_cap);

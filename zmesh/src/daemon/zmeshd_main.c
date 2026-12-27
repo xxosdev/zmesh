@@ -210,6 +210,7 @@ struct zmeshd_state {
 	uint32_t                   profile_crc_all; /* the same with what zte_acd adds */
 	uint64_t                   ft_transitions;
 	uint64_t                   last_hapd_poll_ms;
+	uint64_t                   last_bcn_probe_ms;
 	uint64_t                   nr_sync_pushes;
 	struct zmesh_node_ir       nodes[ZMESH_MAX_NODES];
 	struct zmesh_remote_sta    node_clients[ZMESH_MAX_NODES][ZMESH_MAX_REMOTE_CLIENTS];
@@ -900,6 +901,7 @@ static void ft_push_forget(struct zmeshd_state *st, size_t idx)
 		return;
 	st->node_ft_pushed[idx] = -1;
 	st->node_ft_mdid[idx]   = 0U;
+	st->nodes[idx].nr_pushed_hash = 0U;
 }
 
 static int find_node_idx_by_host(const struct zmeshd_state *st, const char *host_str)
@@ -1782,10 +1784,37 @@ static void host_report_client(void *host_ctx, const uint8_t node_al[6],
 					int8_t rem_sig = zmesh_sanitize_rssi_dbm(
 						(int)cli->signal_dbm,
 						(int)st->nodes[idx].rssi_offset_db);
-					/* If local AP is healthy and remote report is a weak ghost, flush remote instead! */
-					if (loc_sig != 0 && rem_sig != ZMESH_RSSI_INVALID &&
-					    ((rem_sig <= -80 && (int)loc_sig >= (int)rem_sig + 10) ||
-					     (rem_sig <= -70 && (int)loc_sig >= (int)rem_sig + 15))) {
+					const struct zmesh_sta_track_entry *ltr =
+						zmeshd_roam_find_sta_const(&st->roam, cli->mac);
+					bool local_just_assoc =
+						ltr != NULL &&
+						!zmesh_mac_is_zero(st->net.local_mac) &&
+						memcmp(ltr->owner_al, st->net.local_mac, 6U) == 0 &&
+						now_ms >= ltr->assoc_since_ms &&
+						(now_ms - ltr->assoc_since_ms) < 8000ULL;
+					bool fdb_on_local_vap = false;
+					{
+						char dp_ifn[16] = "";
+						if (zmeshd_datapath_get_sta_port(&st->dp, cli->mac,
+										 NULL, dp_ifn,
+										 sizeof(dp_ifn)) &&
+						    dp_ifn[0]) {
+							size_t vi;
+							for (vi = 0U; vi < ZMESHD_LOCAL_MAX_VAPS; ++vi) {
+								if (st->local_hapd.vaps[vi].active &&
+								    strcmp(st->local_hapd.vaps[vi].ifname,
+									   dp_ifn) == 0) {
+									fdb_on_local_vap = true;
+									break;
+								}
+							}
+						}
+					}
+					/* Reject stale remote ghost telemetry when STA is newly local, on a local FDB port, or far stronger locally */
+					if (local_just_assoc || fdb_on_local_vap ||
+					    (loc_sig != 0 && rem_sig != ZMESH_RSSI_INVALID &&
+					     ((rem_sig <= -80 && (int)loc_sig >= (int)rem_sig + 10) ||
+					      (rem_sig <= -70 && (int)loc_sig >= (int)rem_sig + 15)))) {
 						if (st->nodes[idx].online) {
 							struct zmesh_mod_host_api hapi;
 							struct zmesh_action_ir ract;
@@ -2133,15 +2162,37 @@ static void dp_on_port_roam(const uint8_t sta_mac[6],
 	if (old_ifname && new_ifname && old_ifname[0] && new_ifname[0] &&
 	    strcmp(old_ifname, new_ifname) != 0)
 		zmeshd_roam_on_datapath_roam(&st->roam, sta_mac, st->last_roam_ms);
-	if (old_ifname && old_ifname[0] &&
-	    (!new_ifname || strcmp(old_ifname, new_ifname) != 0)) {
+	{
+		bool new_is_local_vap = false;
 		size_t vi;
-		for (vi = 0U; vi < ZMESHD_LOCAL_MAX_VAPS; ++vi) {
-			if (st->local_hapd.vaps[vi].active &&
-			    strcmp(st->local_hapd.vaps[vi].ifname, old_ifname) == 0) {
-				(void)zmeshd_local_hapd_del_client(&st->local_hapd,
-								   old_ifname, NULL, sta_mac);
-				break;
+		if (new_ifname && new_ifname[0]) {
+			for (vi = 0U; vi < ZMESHD_LOCAL_MAX_VAPS; ++vi) {
+				if (st->local_hapd.vaps[vi].active &&
+				    strcmp(st->local_hapd.vaps[vi].ifname, new_ifname) == 0) {
+					new_is_local_vap = true;
+					break;
+				}
+			}
+		}
+		if (old_ifname && old_ifname[0] &&
+		    (!new_ifname || strcmp(old_ifname, new_ifname) != 0)) {
+			const struct zmesh_sta_track_entry *tr =
+				zmeshd_roam_find_sta_const(&st->roam, sta_mac);
+			bool recently_assoc_local =
+				!new_is_local_vap && tr != NULL &&
+				!zmesh_mac_is_zero(st->net.local_mac) &&
+				memcmp(tr->owner_al, st->net.local_mac, 6U) == 0 &&
+				st->last_roam_ms >= tr->assoc_since_ms &&
+				(st->last_roam_ms - tr->assoc_since_ms) < 3000ULL;
+			if (!recently_assoc_local) {
+				for (vi = 0U; vi < ZMESHD_LOCAL_MAX_VAPS; ++vi) {
+					if (st->local_hapd.vaps[vi].active &&
+					    strcmp(st->local_hapd.vaps[vi].ifname, old_ifname) == 0) {
+						(void)zmeshd_local_hapd_del_client(&st->local_hapd,
+										   old_ifname, NULL, sta_mac);
+						break;
+					}
+				}
 			}
 		}
 	}
@@ -2220,6 +2271,20 @@ static void on_local_hapd_sta_ev(const uint8_t sta_mac[6],
 			(void)snprintf(nc->conn_type, sizeof(nc->conn_type), "wifi");
 			nc->source_bit = ZMESH_CLI_SRC_LOCAL_HAPD;
 		}
+		{
+			uint64_t ev_now = zmesh_mono_ms();
+			struct zmesh_client_ir tmp_cli;
+			memset(&tmp_cli, 0, sizeof(tmp_cli));
+			memcpy(tmp_cli.mac, sta_mac, 6U);
+			if (bssid)
+				memcpy(tmp_cli.bssid, bssid, 6U);
+			(void)snprintf(tmp_cli.conn_type, sizeof(tmp_cli.conn_type), "wifi");
+			(void)zmeshd_roam_observe_sta(&st->roam, st->net.local_mac, 0,
+						      &tmp_cli,
+						      st->roam_cfg.roam_rssi_2g,
+						      st->roam_cfg.roam_rssi_5g,
+						      ev_now);
+		}
 		if (roamed) {
 			uint32_t new_idx = (ifname && ifname[0]) ? if_nametoindex(ifname) : 0U;
 			if (new_idx > 0U)
@@ -2264,6 +2329,21 @@ static void on_local_hapd_btm_resp(const uint8_t sta_mac[6],
 		return;
 	zmeshd_roam_on_btm_report(&st->roam, sta_mac, status_code,
 				  target_bssid, zmesh_mono_ms());
+}
+
+static void on_local_hapd_beacon_resp(const uint8_t sta_mac[6],
+				      const uint8_t bssid[6],
+				      int8_t rssi_dbm,
+				      uint8_t channel,
+				      void *ctx)
+{
+	struct zmeshd_state *st = (struct zmeshd_state *)ctx;
+
+	(void)channel;
+	if (!st || !sta_mac || !bssid)
+		return;
+	zmeshd_roam_record_beacon_meas(&st->roam, sta_mac, bssid, rssi_dbm,
+				       zmesh_mono_ms());
 }
 
 /* ---- M2: Global 802.11k Neighbor Report Synthesis & 3s Debounced Push ---- */
@@ -3159,6 +3239,136 @@ static void zmeshd_run_roam_arbitrator_tick(struct zmeshd_state *st, uint64_t no
 	}
 }
 
+
+ZMESH_NOINLINE
+static void zmeshd_run_beacon_probe_tick(struct zmeshd_state *st, uint64_t now_ms)
+{
+	size_t ccnt, i, best_i = ZMESH_STA_CACHE_SLOTS;
+	int8_t weakest_rssi = 0;
+	uint8_t best_slot = 0U, best_src_bssid[6] = { 0 }, best_src_band = 1U;
+	uint8_t cand_idx[ZMESH_ROAM_MAX_CAND_POOL];
+	size_t cand_cnt = 0U;
+	struct zmesh_beacon_req_ir breq;
+	const char *sta_ssid = NULL;
+	const struct zmesh_sta_track_entry *be;
+
+	if (!st || st->role != ZMESH_ROLE_CONTROLLER || !st->roam_cfg.roam_11k)
+		return;
+	if (st->last_bcn_probe_ms != 0ULL && now_ms >= st->last_bcn_probe_ms &&
+	    now_ms - st->last_bcn_probe_ms < 1000ULL)
+		return;
+	ccnt = zmeshd_collect_roam_cand_pool(st);
+	if (ccnt < 2U)
+		return;
+
+	for (i = 0U; i < ZMESH_STA_CACHE_SLOTS; ++i) {
+		const struct zmesh_sta_track_entry *e = &st->roam.sta_cache[i];
+		int8_t cur_rssi;
+		uint64_t wait_iv;
+		uint8_t slot = 0U, sbss[6] = { 0 }, sband = 1U;
+
+		if (!e->used || e->is_wired || !e->has_rssi || e->btm_inflight)
+			continue;
+		cur_rssi = zmeshd_roam_smoothed_dbm(e);
+		if (cur_rssi == ZMESH_RSSI_INVALID || cur_rssi > ZMESH_ROAM_PREFER_MAX_CUR_DBM)
+			continue;
+		if (!zmeshd_locate_sta_owner(st, e->mac, &slot, sbss, &sband))
+			continue;
+		if (slot == 0U && (e->cap_flags & ZMESH_STA_CAP_RRM) == 0U)
+			continue;
+		if (slot > 0U && (e->cap_flags & ZMESH_STA_CAP_DUAL_BAND) == 0U && e->band == 0U)
+			continue;
+		wait_iv = (cur_rssi <= -65) ? ZMESH_ROAM_BCN_REQ_FAST_MS : ZMESH_ROAM_BCN_REQ_MOD_MS;
+		if (e->bcn_empty_streak >= 3U)
+			wait_iv = 60000ULL;
+		if (e->last_bcn_req_ms != 0ULL && now_ms >= e->last_bcn_req_ms &&
+		    now_ms - e->last_bcn_req_ms < wait_iv)
+			continue;
+		if (best_i == ZMESH_STA_CACHE_SLOTS || cur_rssi < weakest_rssi) {
+			best_i = i;
+			weakest_rssi = cur_rssi;
+			best_slot = slot;
+			memcpy(best_src_bssid, sbss, 6U);
+			best_src_band = sband;
+		}
+	}
+	if (best_i == ZMESH_STA_CACHE_SLOTS)
+		return;
+	be = &st->roam.sta_cache[best_i];
+	(void)best_src_band;
+
+	/* Resolve current SSID of the STA */
+	for (i = 0U; i < ccnt; ++i) {
+		if (memcmp(st->roam.cand_pool[i].bssid, best_src_bssid, 6U) == 0) {
+			sta_ssid = st->roam.cand_pool[i].ssid;
+			break;
+		}
+	}
+	if (!sta_ssid || !sta_ssid[0])
+		return;
+
+	/* Collect unique remote candidate channels (prefer 5G/6G) */
+	for (i = 0U; i < ccnt; ++i) {
+		const struct zmesh_roam_cand_bss *cb = &st->roam.cand_pool[i];
+		size_t j;
+		bool dup = false;
+		if (cb->slot == best_slot || cb->band == 0U || cb->channel == 0U)
+			continue;
+		if (strcmp(cb->ssid, sta_ssid) != 0)
+			continue;
+		for (j = 0U; j < cand_cnt; ++j) {
+			if (st->roam.cand_pool[cand_idx[j]].channel == cb->channel) {
+				dup = true;
+				break;
+			}
+		}
+		if (!dup && cand_cnt < ZMESH_ROAM_MAX_CAND_POOL)
+			cand_idx[cand_cnt++] = (uint8_t)i;
+	}
+	if (cand_cnt == 0U)
+		return;
+
+	{
+		struct zmesh_sta_track_entry *me = &st->roam.sta_cache[best_i];
+		const struct zmesh_roam_cand_bss *pick =
+			&st->roam.cand_pool[cand_idx[me->next_bcn_cand_idx % cand_cnt]];
+		me->next_bcn_cand_idx = (uint8_t)((me->next_bcn_cand_idx + 1U) % cand_cnt);
+		me->last_bcn_req_ms = now_ms;
+		if (me->bcn_empty_streak < 6U)
+			me->bcn_empty_streak++;
+		memset(&breq, 0, sizeof(breq));
+		memcpy(breq.sta_mac, me->mac, 6U);
+		memcpy(breq.src_bssid, best_src_bssid, 6U);
+		breq.op_class = zmesh_calc_global_opclass(pick->band, pick->channel, 20U);
+		breq.channel = pick->channel;
+		(void)snprintf(breq.ssid, sizeof(breq.ssid), "%.32s", sta_ssid);
+	}
+
+	st->last_bcn_probe_ms = now_ms;
+	if (best_slot == 0U) {
+		if (zmeshd_local_hapd_req_beacon(&st->local_hapd, &breq) == ZMESH_OK)
+			st->roam.beacon_reqs_sent++;
+	} else if (st->net.l2_active) {
+		size_t ni = (size_t)(best_slot - 1U);
+		if (ni < st->node_count && st->nodes[ni].online &&
+		    strcmp(st->nodes[ni].proto_id, "zmesh_ext") == 0) {
+			struct zmesh_cmdu_writer w;
+			size_t ql = 0U;
+			zmesh_cmdu_init(&w, st->tx_frag_buf, sizeof(st->tx_frag_buf),
+					ZMESH_CMDU_VENDOR_SPECIFIC, host_next_mid(st),
+					ZMESH_1905_FLAG_LAST_FRAG);
+			if (zmesh_ext_put_beacon_req(&w, &breq, 0U) == ZMESH_OK &&
+			    zmesh_cmdu_finish(&w, &ql) == ZMESH_OK) {
+				(void)zmeshd_net_send_l2(&st->net, st->nodes[ni].al_mac,
+							 ZMESH_ETH_P_1905,
+							 st->tx_frag_buf, ql);
+				st->roam.beacon_reqs_sent++;
+			}
+		}
+	}
+	(void)be;
+}
+
 /* ---- IEEE 1905.1a Multi-Fragment Reassembly ---- */
 
 static size_t strip_nonlast_frag_eom(const uint8_t *frag, size_t frag_len,
@@ -3501,6 +3711,7 @@ static void age_nodes(struct zmeshd_state *st, uint64_t now_ms)
 		    now_ms > st->nodes[i].last_seen_ms &&
 		    now_ms - st->nodes[i].last_seen_ms > ZMESH_NODE_TIMEOUT_MS) {
 			st->nodes[i].online = false;
+			st->nodes[i].nr_pushed_hash = 0U;
 			/*
 			 * An OpenWrt node keeps its settings in UCI. Sending FT
 			 * again would write the whole Wi-Fi profile there and
@@ -4315,6 +4526,32 @@ static void handle_rx_fw_status(struct zmeshd_state *st,
 		mac_s, sname, (unsigned)err, msg);
 }
 
+ZMESH_NOINLINE
+static void handle_rx_beacon_rep(struct zmeshd_state *st,
+				 const struct zmesh_tlv_index *tlvs)
+{
+	const uint8_t *p;
+	size_t plen = 0U;
+	struct zmesh_beacon_rep_ir rep;
+	uint8_t i;
+	uint64_t now_ms;
+
+	if (!st || !tlvs)
+		return;
+	p = zmesh_ext_find_sub(tlvs, ZMESH_EXT_SUB_BEACON_REP, NULL, &plen);
+	if (!p || zmesh_ext_parse_beacon_rep(p, plen, &rep) != ZMESH_OK)
+		return;
+	now_ms = zmesh_mono_ms();
+	for (i = 0U; i < rep.count; ++i) {
+		if (rep.items[i].rssi_dbm != ZMESH_RSSI_INVALID) {
+			zmeshd_roam_record_beacon_meas(&st->roam, rep.sta_mac,
+						       rep.items[i].bssid,
+						       rep.items[i].rssi_dbm,
+						       now_ms);
+		}
+	}
+}
+
 static zmesh_err_t process_rx_cmdu(struct zmeshd_state *st,
 				   const uint8_t src_mac[6], const uint8_t dst_mac[6],
 				   uint16_t ethertype,
@@ -4374,6 +4611,12 @@ static zmesh_err_t process_rx_cmdu(struct zmeshd_state *st,
 		    zmesh_tlv_scan(tlv_buf, tlv_len, &st->rx_tlvs) == ZMESH_OK &&
 		    zmesh_ext_find_sub(&st->rx_tlvs, ZMESH_EXT_SUB_FW_STATUS, NULL, NULL)) {
 			handle_rx_fw_status(st, src_mac, &st->rx_tlvs);
+			return ZMESH_OK;
+		}
+		if (hdr.msg_type == ZMESH_CMDU_VENDOR_SPECIFIC &&
+		    zmesh_tlv_scan(tlv_buf, tlv_len, &st->rx_tlvs) == ZMESH_OK &&
+		    zmesh_ext_find_sub(&st->rx_tlvs, ZMESH_EXT_SUB_BEACON_REP, NULL, NULL)) {
+			handle_rx_beacon_rep(st, &st->rx_tlvs);
 			return ZMESH_OK;
 		}
 
@@ -5414,7 +5657,8 @@ static void format_roam_status_json(struct zmeshd_state *st, char *out, size_t o
 		"\"btm_accepted\":%llu,\"btm_rejected\":%llu,"
 		"\"nr_sync_pushes\":%llu,\"telemetry_queries_sent\":%llu,"
 		"\"tracked_stas\":%zu,\"invalid_rssi_dropped\":%llu,"
-		"\"unknown_bssid_dropped\":%llu},"
+		"\"unknown_bssid_dropped\":%llu,\"beacon_reqs_sent\":%llu,"
+		"\"beacon_reps_rx\":%llu},"
 		"\"recent_events\":[",
 		(unsigned long long)st->dp.reactive_migrations,
 		(unsigned long long)st->roam_events,
@@ -5429,7 +5673,9 @@ static void format_roam_status_json(struct zmeshd_state *st, char *out, size_t o
 		(unsigned long long)st->roam.telemetry_queries_sent,
 		tracked,
 		(unsigned long long)st->roam.invalid_rssi_dropped,
-		(unsigned long long)st->roam.unknown_bssid_dropped);
+		(unsigned long long)st->roam.unknown_bssid_dropped,
+		(unsigned long long)st->roam.beacon_reqs_sent,
+		(unsigned long long)st->roam.beacon_reps_rx);
 
 	{
 		uint8_t k, cnt = st->roam.trace_count;
@@ -5972,6 +6218,7 @@ static struct zmeshd_state *zmeshd_state_alloc(void)
 	zmeshd_local_hapd_init(&st->local_hapd, "/var/run/hostapd", "/var/run/zmesh");
 	st->local_hapd.on_sta_ev = on_local_hapd_sta_ev;
 	st->local_hapd.on_btm_resp = on_local_hapd_btm_resp;
+	st->local_hapd.on_beacon_resp = on_local_hapd_beacon_resp;
 	st->local_hapd.cb_ctx = st;
 	zmeshd_roam_init(&st->roam);
 	return st;
@@ -6346,6 +6593,7 @@ int main(int argc, char **argv)
 #ifndef ZMESH_NO_WSC
 			renew_tick(st, now);
 #endif
+			zmeshd_run_beacon_probe_tick(st, now);
 			zmeshd_run_roam_arbitrator_tick(st, now);
 			st->last_tick_ms = now;
 		}
@@ -6383,6 +6631,7 @@ static void zmeshd_no_main_keep_refs(void)
 	(void)zmeshd_load_cluster_ft_state;
 	(void)zmeshd_reconcile_11k_neighbors;
 	(void)zmeshd_run_roam_arbitrator_tick;
+	(void)zmeshd_run_beacon_probe_tick;
 #ifndef ZMESH_NO_WSC
 	(void)renew_tick;
 #endif

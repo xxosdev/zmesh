@@ -29,6 +29,12 @@ extern "C" {
 #define ZMESH_ROAM_HARD_DWELL_MS     6000ULL
 #define ZMESH_ROAM_ANTI_PINGPONG_MS  120000ULL
 #define ZMESH_ROAM_ANTI_PINGPONG_RSSI_DBM -80
+#define ZMESH_ROAM_BCN_TTL_MS             15000ULL
+#define ZMESH_ROAM_BCN_REQ_FAST_MS        4000ULL
+#define ZMESH_ROAM_BCN_REQ_MOD_MS         8000ULL
+#define ZMESH_ROAM_PREFER_MAX_CUR_DBM     -55
+#define ZMESH_ROAM_PREFER_MIN_DST_DBM     -65
+#define ZMESH_ROAM_STA_NBR_SLOTS          4U
 #define ZMESH_ROAM_BACKOFF_1_MS      45000ULL
 #define ZMESH_ROAM_BACKOFF_2_MS      120000ULL
 #define ZMESH_ROAM_BACKOFF_3_MS      1800000ULL
@@ -41,6 +47,12 @@ extern "C" {
 #define ZMESH_STA_CAP_DUAL_BAND      (1U << 0) /* Ever associated on 5G/6G */
 #define ZMESH_STA_CAP_BTM            (1U << 1) /* 802.11v BSS Transition capable */
 #define ZMESH_STA_CAP_RRM            (1U << 2) /* 802.11k RRM capable */
+
+struct zmesh_sta_nbr_meas {
+	uint8_t  bssid[6];
+	int8_t   rssi_dbm;
+	uint64_t ts_ms;
+};
 
 struct zmesh_sta_track_entry {
 	bool     used;
@@ -72,6 +84,17 @@ struct zmesh_sta_track_entry {
 	bool     btm_was_hard;
 	uint64_t btm_sent_ms;
 	uint8_t  btm_target_bssid[6];
+	uint8_t  btm_target_owner_al[6];
+	uint8_t  btm_last_src_al[6];
+	uint8_t  btm_last_src_bssid[6];
+	uint64_t btm_dp_accept_ms;
+	uint8_t  btm_failed_bssid[6];
+	uint64_t btm_failed_until_ms;
+	/* 802.11k Beacon Report neighbor RSSI cache */
+	struct zmesh_sta_nbr_meas nbr_meas[ZMESH_ROAM_STA_NBR_SLOTS];
+	uint64_t last_bcn_req_ms;
+	uint8_t  next_bcn_cand_idx;
+	uint8_t  bcn_empty_streak;
 	/* Anti-ping-pong: previous owner before the latest cross-node roam */
 	uint8_t  prev_owner_al[6];
 	uint64_t prev_owner_ms;
@@ -159,6 +182,8 @@ struct zmeshd_roam_engine {
 	uint64_t                     telemetry_queries_sent;
 	uint64_t                     invalid_rssi_dropped;
 	uint64_t                     unknown_bssid_dropped;
+	uint64_t                     beacon_reqs_sent;
+	uint64_t                     beacon_reps_rx;
 	struct zmesh_roam_trace_item recent_events[ZMESH_ROAM_TRACE_RING_SZ];
 	uint8_t                      trace_head;
 	uint8_t                      trace_count;
@@ -231,6 +256,16 @@ uint64_t zmeshd_roam_calc_node_poll_ms(struct zmeshd_roam_engine *eng,
 				       size_t node_idx,
 				       const uint8_t node_al[6],
 				       int8_t thr_2g_dbm, int8_t thr_5g_dbm);
+
+/* 802.11k Beacon Report measurement cache */
+void zmeshd_roam_record_beacon_meas(struct zmeshd_roam_engine *eng,
+				    const uint8_t sta_mac[6],
+				    const uint8_t bssid[6],
+				    int8_t rssi_dbm,
+				    uint64_t now_ms);
+int8_t zmeshd_roam_lookup_beacon_meas(const struct zmesh_sta_track_entry *e,
+				      const uint8_t bssid[6],
+				      uint64_t now_ms);
 
 /* Record a circular trace event */
 void zmeshd_roam_push_trace(struct zmeshd_roam_engine *eng,

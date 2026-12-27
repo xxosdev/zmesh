@@ -239,6 +239,9 @@ zmeshd_roam_observe_sta(struct zmeshd_roam_engine *eng,
 		e->has_rssi = false;
 		e->consecutive_weak_samples = 0U;
 		e->critical_low_since_ms = 0ULL;
+		e->btm_dp_accept_ms = 0ULL;
+		e->btm_failed_until_ms = 0ULL;
+		memset(e->btm_failed_bssid, 0, 6U);
 		if (e->btm_inflight) {
 			e->btm_inflight = false;
 			e->reject_streak = 0U;
@@ -277,6 +280,9 @@ zmeshd_roam_observe_sta(struct zmeshd_roam_engine *eng,
 			e->has_rssi = false;
 			e->consecutive_weak_samples = 0U;
 			e->critical_low_since_ms = 0ULL;
+			e->btm_dp_accept_ms = 0ULL;
+			e->btm_failed_until_ms = 0ULL;
+			memset(e->btm_failed_bssid, 0, 6U);
 			if (e->btm_inflight) {
 				e->btm_inflight = false;
 				e->reject_streak = 0U;
@@ -338,6 +344,22 @@ zmeshd_roam_observe_sta(struct zmeshd_roam_engine *eng,
 				e->reject_streak = 0U;
 				if (!e->btm_inflight)
 					e->cooldown_until_ms = 0ULL;
+			}
+
+			/* Detect bounced/failed datapath roam: STA still on exact same src_al + src_bssid >= 3s later */
+			if (!owner_changed && !bssid_changed &&
+			    e->btm_dp_accept_ms != 0ULL &&
+			    now_ms >= e->btm_dp_accept_ms + 3000ULL &&
+			    !zmesh_mac_is_zero(e->btm_last_src_al) &&
+			    memcmp(e->owner_al, e->btm_last_src_al, 6U) == 0 &&
+			    memcmp(e->bssid, e->btm_last_src_bssid, 6U) == 0) {
+				e->btm_dp_accept_ms = 0ULL;
+				if (!zmesh_mac_is_zero(e->btm_target_bssid)) {
+					memcpy(e->btm_failed_bssid, e->btm_target_bssid, 6U);
+					e->btm_failed_until_ms = now_ms + 30000ULL;
+				}
+				if (e->cooldown_until_ms > now_ms + 3000ULL)
+					e->cooldown_until_ms = now_ms + 3000ULL;
 			}
 
 			/* Track critical cliff (<= -84 dBm after Soft BTM reject, <= -86 dBm, or low rate) for Phase-2 Hard BTM */
@@ -574,8 +596,21 @@ void zmeshd_roam_mark_btm_sent(struct zmeshd_roam_engine *eng,
 		e->btm_inflight = true;
 		e->btm_was_hard = is_hard;
 		e->btm_sent_ms  = now_ms;
+		e->btm_dp_accept_ms = 0ULL;
 		if (dst_bssid)
 			memcpy(e->btm_target_bssid, dst_bssid, 6U);
+		if (dst_al)
+			memcpy(e->btm_target_owner_al, dst_al, 6U);
+		else
+			memset(e->btm_target_owner_al, 0, 6U);
+		if (src_al)
+			memcpy(e->btm_last_src_al, src_al, 6U);
+		else
+			memset(e->btm_last_src_al, 0, 6U);
+		if (src_bssid)
+			memcpy(e->btm_last_src_bssid, src_bssid, 6U);
+		else
+			memset(e->btm_last_src_bssid, 0, 6U);
 		if (e->has_rssi)
 			rssi = zmeshd_roam_smoothed_dbm(e);
 	}
@@ -608,7 +643,8 @@ void zmeshd_roam_on_btm_report(struct zmeshd_roam_engine *eng,
 		eng->btm_accepted++;
 		zmeshd_roam_push_trace(eng, now_ms, "btm_accept",
 				       sta_mac, e->owner_al, e->bssid,
-				       e->owner_al,
+				       !zmesh_mac_is_zero(e->btm_target_owner_al) ?
+				       e->btm_target_owner_al : e->owner_al,
 				       (opt_target_bssid && !zmesh_mac_is_zero(opt_target_bssid)) ?
 				       opt_target_bssid : e->btm_target_bssid,
 				       zmeshd_roam_smoothed_dbm(e));
@@ -629,13 +665,76 @@ void zmeshd_roam_on_datapath_roam(struct zmeshd_roam_engine *eng,
 	if (!e || !e->btm_inflight)
 		return;
 	e->btm_inflight = false;
+	e->btm_dp_accept_ms = now_ms;
 	e->reject_streak = 0U;
 	e->cooldown_until_ms = now_ms + roam_accept_lock_ms(eng);
 	eng->btm_accepted++;
 	zmeshd_roam_push_trace(eng, now_ms, "btm_accept",
 			       sta_mac, e->owner_al, e->bssid,
-			       e->owner_al, e->btm_target_bssid,
+			       !zmesh_mac_is_zero(e->btm_target_owner_al) ?
+			       e->btm_target_owner_al : e->owner_al,
+			       e->btm_target_bssid,
 			       zmeshd_roam_smoothed_dbm(e));
+}
+
+
+void zmeshd_roam_record_beacon_meas(struct zmeshd_roam_engine *eng,
+				    const uint8_t sta_mac[6],
+				    const uint8_t bssid[6],
+				    int8_t rssi_dbm,
+				    uint64_t now_ms)
+{
+	struct zmesh_sta_track_entry *e;
+	size_t i, slot = 0U;
+	uint64_t oldest = ~0ULL;
+
+	if (!eng || !sta_mac || !bssid || zmesh_mac_is_zero(bssid))
+		return;
+	if (rssi_dbm <= -105 || rssi_dbm >= -10)
+		return;
+	e = zmeshd_roam_find_sta(eng, sta_mac);
+	if (!e)
+		return;
+	eng->beacon_reps_rx++;
+	e->bcn_empty_streak = 0U;
+	e->cap_flags |= ZMESH_STA_CAP_RRM;
+	for (i = 0U; i < ZMESH_ROAM_STA_NBR_SLOTS; ++i) {
+		if (memcmp(e->nbr_meas[i].bssid, bssid, 6U) == 0) {
+			slot = i;
+			break;
+		}
+		if (e->nbr_meas[i].ts_ms == 0ULL) {
+			slot = i;
+			oldest = 0ULL;
+		} else if (e->nbr_meas[i].ts_ms < oldest) {
+			oldest = e->nbr_meas[i].ts_ms;
+			slot = i;
+		}
+	}
+	memcpy(e->nbr_meas[slot].bssid, bssid, 6U);
+	e->nbr_meas[slot].rssi_dbm = rssi_dbm;
+	e->nbr_meas[slot].ts_ms = now_ms ? now_ms : 1ULL;
+}
+
+int8_t zmeshd_roam_lookup_beacon_meas(const struct zmesh_sta_track_entry *e,
+				      const uint8_t bssid[6],
+				      uint64_t now_ms)
+{
+	size_t i;
+
+	if (!e || !bssid || zmesh_mac_is_zero(bssid))
+		return ZMESH_RSSI_INVALID;
+	for (i = 0U; i < ZMESH_ROAM_STA_NBR_SLOTS; ++i) {
+		if (e->nbr_meas[i].ts_ms == 0ULL)
+			continue;
+		if (memcmp(e->nbr_meas[i].bssid, bssid, 6U) != 0)
+			continue;
+		if (now_ms >= e->nbr_meas[i].ts_ms &&
+		    now_ms - e->nbr_meas[i].ts_ms <= ZMESH_ROAM_BCN_TTL_MS)
+			return e->nbr_meas[i].rssi_dbm;
+		return ZMESH_RSSI_INVALID;
+	}
+	return ZMESH_RSSI_INVALID;
 }
 
 int16_t zmeshd_roam_score_bss(const struct zmeshd_roam_engine *eng,
@@ -717,6 +816,8 @@ static bool evaluate_one_sta_plan(const struct zmeshd_roam_engine *eng,
 	const struct zmesh_roam_cand_bss *cur;
 	int top_idx[ZMESH_MAX_BTM_CANDS] = { -1, -1, -1 };
 	int16_t top_sc[ZMESH_MAX_BTM_CANDS] = { -1000, -1000, -1000 };
+	bool top_meas[ZMESH_MAX_BTM_CANDS] = { false, false, false };
+	int8_t top_meas_rssi[ZMESH_MAX_BTM_CANDS] = { ZMESH_RSSI_INVALID, ZMESH_RSSI_INVALID, ZMESH_RSSI_INVALID };
 	int16_t s_cur;
 	int8_t cur_rssi;
 	int8_t cross_baseline = -60;
@@ -750,6 +851,10 @@ static bool evaluate_one_sta_plan(const struct zmeshd_roam_engine *eng,
 			continue;
 		if (strcmp(cj->ssid, cur->ssid) != 0)
 			continue;
+		if (e->btm_failed_until_ms > now_ms &&
+		    !zmesh_mac_is_zero(e->btm_failed_bssid) &&
+		    memcmp(cj->bssid, e->btm_failed_bssid, 6U) == 0)
+			continue;
 		/* Anti-ping-pong: do not bounce straight back to the node we just
 		 * left unless the current signal is really bad (<= configured
 		 * floor or <= weak threshold - 5 dB). */
@@ -774,17 +879,33 @@ static bool evaluate_one_sta_plan(const struct zmeshd_roam_engine *eng,
 			has_remote_cand = true;
 		}
 
-		sj = zmeshd_roam_score_bss(eng, e, cur->slot, cur_rssi, false, cj,
-					   cross_baseline);
-		if (sj > top_sc[0]) {
-			top_sc[2] = top_sc[1]; top_idx[2] = top_idx[1];
-			top_sc[1] = top_sc[0]; top_idx[1] = top_idx[0];
-			top_sc[0] = sj;        top_idx[0] = (int)j;
-		} else if (sj > top_sc[1]) {
-			top_sc[2] = top_sc[1]; top_idx[2] = top_idx[1];
-			top_sc[1] = sj;        top_idx[1] = (int)j;
-		} else if (sj > top_sc[2]) {
-			top_sc[2] = sj;        top_idx[2] = (int)j;
+		{
+			struct zmesh_roam_cand_bss ctmp;
+			const struct zmesh_roam_cand_bss *cuse = cj;
+			int8_t meas = ZMESH_RSSI_INVALID;
+			bool is_meas = false;
+
+			if (cj->slot != cur->slot) {
+				meas = zmeshd_roam_lookup_beacon_meas(e, cj->bssid, now_ms);
+				if (meas != ZMESH_RSSI_INVALID) {
+					ctmp = *cj;
+					ctmp.est_sta_rssi_dbm = meas;
+					cuse = &ctmp;
+					is_meas = true;
+				}
+			}
+			sj = zmeshd_roam_score_bss(eng, e, cur->slot, cur_rssi, false, cuse,
+						   cross_baseline);
+			if (sj > top_sc[0]) {
+				top_sc[2] = top_sc[1]; top_idx[2] = top_idx[1]; top_meas[2] = top_meas[1]; top_meas_rssi[2] = top_meas_rssi[1];
+				top_sc[1] = top_sc[0]; top_idx[1] = top_idx[0]; top_meas[1] = top_meas[0]; top_meas_rssi[1] = top_meas_rssi[0];
+				top_sc[0] = sj;        top_idx[0] = (int)j;     top_meas[0] = is_meas;     top_meas_rssi[0] = meas;
+			} else if (sj > top_sc[1]) {
+				top_sc[2] = top_sc[1]; top_idx[2] = top_idx[1]; top_meas[2] = top_meas[1]; top_meas_rssi[2] = top_meas_rssi[1];
+				top_sc[1] = sj;        top_idx[1] = (int)j;     top_meas[1] = is_meas;     top_meas_rssi[1] = meas;
+			} else if (sj > top_sc[2]) {
+				top_sc[2] = sj;        top_idx[2] = (int)j;     top_meas[2] = is_meas;     top_meas_rssi[2] = meas;
+			}
 		}
 	}
 
@@ -798,11 +919,15 @@ static bool evaluate_one_sta_plan(const struct zmeshd_roam_engine *eng,
 		int eff_hyst = (hysteresis_db > 0) ? (int)hysteresis_db : 8;
 		if (native_bsd && eff_hyst < 10)
 			eff_hyst = 10;
-		if (!zmeshd_roam_is_sta_weak_ready(eng, e, thr_2g_dbm, thr_5g_dbm, now_ms))
-			return false;
-		if (native_bsd && cur_rssi > -74)
-			return false;
-		if ((int)top_sc[0] - (int)s_cur < eff_hyst)
+		bool weak_ok = zmeshd_roam_is_sta_weak_ready(eng, e, thr_2g_dbm, thr_5g_dbm, now_ms) &&
+			       (!native_bsd || cur_rssi <= -74) &&
+			       ((int)top_sc[0] - (int)s_cur >= eff_hyst);
+		int pref_hyst = (eff_hyst < 10) ? 10 : eff_hyst;
+		bool prefer_ok = !native_bsd && top_meas[0] &&
+				 ((int)cur_rssi <= ZMESH_ROAM_PREFER_MAX_CUR_DBM) &&
+				 ((int)top_meas_rssi[0] >= ZMESH_ROAM_PREFER_MIN_DST_DBM) &&
+				 ((int)top_sc[0] - (int)s_cur >= pref_hyst);
+		if (!weak_ok && !prefer_ok)
 			return false;
 	} else {
 		if (top_sc[0] < s_cur)

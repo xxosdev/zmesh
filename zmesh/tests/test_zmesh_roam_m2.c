@@ -22,6 +22,7 @@
 
 #include <assert.h>
 #include <pthread.h>
+#include <sys/un.h>
 
 static void test_m2_r1_nr_encoding_and_opclass(void)
 {
@@ -382,6 +383,195 @@ static void test_m2_r3_r4_special_ssid_gc_frag_and_twin_hapd(void)
 	zmeshd_state_free(st);
 }
 
+static void test_qsdk_hostapd_socket_discovery(void)
+{
+	const char *const dirs[] = { "hostapd-wifi0", "wpad", "wpad/hostapd-wifi1" };
+	const char *const socket_paths[] = { "hostapd-wifi0/wl1", "wpad/hostapd-wifi1/ath0" };
+	char root[] = "/tmp/zmesh-qsdk-XXXXXX";
+	char ctrl_dir[64], client_dir[64], path[64];
+	struct zmeshd_local_hapd *lh = calloc(1U, sizeof(*lh));
+	int servers[2];
+	bool found_wl1 = false, found_ath0 = false;
+	size_t i;
+
+	assert(lh && mkdtemp(root));
+	for (i = 0U; i < (sizeof(dirs) / sizeof(dirs[0])); ++i) {
+		(void)snprintf(path, sizeof(path), "%s/%s", root, dirs[i]);
+		assert(mkdir(path, 0700) == 0);
+	}
+	for (i = 0U; i < (sizeof(socket_paths) / sizeof(socket_paths[0])); ++i) {
+		struct sockaddr_un addr = { .sun_family = AF_UNIX };
+
+		(void)snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s", root, socket_paths[i]);
+		servers[i] = socket(AF_UNIX, SOCK_DGRAM, 0);
+		assert(servers[i] >= 0);
+		assert(bind(servers[i], (struct sockaddr *)&addr, sizeof(addr)) == 0);
+	}
+	(void)snprintf(ctrl_dir, sizeof(ctrl_dir), "%s/hostapd", root);
+	(void)snprintf(client_dir, sizeof(client_dir), "%s/clients", root);
+	zmeshd_local_hapd_init(lh, ctrl_dir, client_dir);
+	zmeshd_local_hapd_poll(lh, 1000ULL);
+	assert(lh->radio_count == 2U);
+	for (i = 0U; i < lh->radio_count; ++i) {
+		assert(lh->vaps[i].active);
+		found_wl1 |= strcmp(lh->vaps[i].ifname, "wl1") == 0;
+		found_ath0 |= strcmp(lh->vaps[i].ifname, "ath0") == 0;
+	}
+	assert(found_wl1 && found_ath0);
+	zmeshd_local_hapd_close(lh);
+	free(lh);
+	assert(rmdir(client_dir) == 0);
+	for (i = 0U; i < (sizeof(socket_paths) / sizeof(socket_paths[0])); ++i) {
+		(void)close(servers[i]);
+		(void)snprintf(path, sizeof(path), "%s/%s", root, socket_paths[i]);
+		assert(unlink(path) == 0);
+	}
+	for (i = (sizeof(dirs) / sizeof(dirs[0])); i > 0U; --i) {
+		(void)snprintf(path, sizeof(path), "%s/%s", root, dirs[i - 1U]);
+		assert(rmdir(path) == 0);
+	}
+	assert(rmdir(root) == 0);
+}
+
+static void test_qsdk_wlanconfig_sta_overlay(void)
+{
+	const char *sample =
+		"ADDR               AID CHAN TXRATE RXRATE RSSI MINRSSI MAXRSSI IDLE\n"
+		"02:11:22:33:44:01    1   36   6M      0M  -35     -35     -35    0\n"
+		"02:11:22:33:44:02    2  161 1201M   864.8M  55     30      60    0\n"
+		"aa:bb:cc:dd:ee:ff    3  161 1201M   1201M  -42     -50     -30    0\n"
+		" RSSI is combined over chains in dBm\n";
+	struct zmesh_client_ir clis[2];
+
+	memset(clis, 0, sizeof(clis));
+	assert(zmesh_parse_mac("02:11:22:33:44:01", clis[0].mac));
+	clis[0].signal_dbm = -95;
+	clis[0].tx_mbps = 0U;
+	clis[0].rx_mbps = 0U;
+	assert(zmesh_parse_mac("02:11:22:33:44:02", clis[1].mac));
+	clis[1].signal_dbm = 0;
+	clis[1].tx_mbps = 0U;
+	clis[1].rx_mbps = 0U;
+
+	zmeshd_local_hapd_overlay_wlanconfig(sample, clis, 2U);
+	assert(clis[0].signal_dbm == -35);
+	assert(clis[0].tx_mbps == 6U);
+	assert(clis[0].rx_mbps == 0U);
+	assert(clis[1].signal_dbm == -40);
+	assert(clis[1].tx_mbps == 1201U);
+	assert(clis[1].rx_mbps == 865U);
+}
+
+
+static void test_11k_beacon_and_roam_fixes(void)
+{
+	char hex[128];
+	uint8_t sta[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x03 };
+	uint8_t ap1_al[6] = { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x01 };
+	uint8_t ap1_bssid[6] = { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x02 };
+	uint8_t ap1_bssid2[6] = { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x03 };
+	uint8_t ap2_al[6] = { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x11 };
+	uint8_t ap2_bssid[6] = { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x12 };
+	uint8_t r_sta[6], r_bss[6], r_ch = 0U;
+	int8_t r_rssi = ZMESH_RSSI_INVALID;
+	const char *bcn_line =
+		"BEACON-RESP-RX 02:11:22:33:44:03 1 00 73240000000000000000320000880002aabbccdd02";
+	/* body bytes: [0]=73 op_class [1]=24(ch36) [2..9]=start [10..11]=dur [12]=fi [13]=88(136->-42dBm) [14]=rsni [15..20]=bssid */
+	assert(zmesh_build_11k_beacon_req_hex(115U, 36U, "ZMesh-Test", hex, sizeof(hex)) > 20U);
+	assert(strncmp(hex, "73240000320001ffffffffffff", 26U) == 0);
+	assert(zmesh_parse_11k_beacon_resp_line(bcn_line, r_sta, r_bss, &r_rssi, &r_ch));
+	assert(memcmp(r_sta, sta, 6U) == 0);
+	assert(memcmp(r_bss, ap1_bssid, 6U) == 0);
+	assert(r_ch == 36U);
+	assert(r_rssi == -42);
+
+	/* Reject non-zero report_mode */
+	assert(!zmesh_parse_11k_beacon_resp_line(
+		"BEACON-RESP-RX 02:11:22:33:44:03 1 02 73240000000000000000320000880002aabbccdd02",
+		r_sta, r_bss, &r_rssi, &r_ch));
+	/* Reject odd-length truncated hex body without overreading */
+	assert(!zmesh_parse_11k_beacon_resp_line(
+		"BEACON-RESP-RX 02:11:22:33:44:03 1 00 73240000000000000000320000880002aabbccdd0",
+		r_sta, r_bss, &r_rssi, &r_ch));
+
+	/* QCA wifitool bcnrpt parser */
+	assert(zmesh_parse_wifitool_bcnrpt_line(
+		" \t02 aa bb cc dd 02\t 36 \t 156 ", r_bss, &r_rssi, &r_ch));
+	assert(memcmp(r_bss, ap1_bssid, 6U) == 0 && r_ch == 36U && r_rssi == -32);
+	assert(zmesh_parse_wifitool_bcnrpt_line(
+		" \t02 aa bb cc dd 12\t 161 \t 110\t00 00 00 00 00 00", r_bss, &r_rssi, &r_ch));
+	assert(memcmp(r_bss, ap2_bssid, 6U) == 0 && r_ch == 161U && r_rssi == -55);
+	assert(!zmesh_parse_wifitool_bcnrpt_line("\t BSSID \t\t\tCHNUM\tRCPI ", r_bss, &r_rssi, &r_ch));
+	assert(!zmesh_parse_wifitool_bcnrpt_line(" \t02 aa bb cc dd 02\t 36 \t 0 ", r_bss, &r_rssi, &r_ch));
+	assert(!zmesh_parse_wifitool_bcnrpt_line(" \t02 aa bb cc dd 02\t 36 \t 255 ", r_bss, &r_rssi, &r_ch));
+	assert(!zmesh_parse_wifitool_bcnrpt_line(" \t01 aa bb cc dd 02\t 36 \t 156 ", r_bss, &r_rssi, &r_ch));
+
+	/* Test wlanconfig BRP/BRA -> rrm_capable */
+	{
+		const char *wl =
+			"02:11:22:33:44:03 1 36 1201M 864M -63 -65 -60 0 0 0 EPR EWBO NULL 0 b 1201000 AWPSM gGTRs 00:01:00 RSN\n"
+			"      LM NR BRP BRA BRT LCIM FTMRR \n";
+		struct zmesh_client_ir cl;
+		memset(&cl, 0, sizeof(cl));
+		memcpy(cl.mac, sta, 6U);
+		zmeshd_local_hapd_overlay_wlanconfig(wl, &cl, 1U);
+		assert(cl.signal_dbm == -63);
+		assert(cl.rrm_capable);
+	}
+
+	/* Preferential 11k steering + bounced datapath roam skip */
+	{
+		struct zmeshd_roam_engine *eng = calloc(1U, sizeof(*eng));
+		struct zmesh_client_ir cli;
+		struct zmesh_roam_cand_bss cands[3];
+		struct zmesh_roam_steer_plan plans[2];
+		size_t n;
+		assert(eng != NULL);
+		zmeshd_roam_init(eng);
+		zmeshd_roam_set_timing(eng, 5000U, 10000U, 2U, false, 45U, true, 30000U, -80, 10000U);
+
+		memset(cands, 0, sizeof(cands));
+		cands[0].slot = 0U; memcpy(cands[0].owner_al, ap1_al, 6U); memcpy(cands[0].bssid, ap1_bssid, 6U);
+		(void)snprintf(cands[0].ssid, sizeof(cands[0].ssid), "ZMesh-Test");
+		cands[0].band = 1U; cands[0].channel = 36U; cands[0].bw_mhz = 160U; cands[0].backhaul = ZMESH_LINK_WIRED; cands[0].has_11r = true; cands[0].est_sta_rssi_dbm = ZMESH_RSSI_INVALID;
+		cands[1] = cands[0]; memcpy(cands[1].bssid, ap1_bssid2, 6U); cands[1].channel = 149U; cands[1].bw_mhz = 80U;
+		cands[2] = cands[0]; cands[2].slot = 1U; memcpy(cands[2].owner_al, ap2_al, 6U); memcpy(cands[2].bssid, ap2_bssid, 6U); cands[2].channel = 161U; cands[2].bw_mhz = 80U;
+
+		memset(&cli, 0, sizeof(cli));
+		memcpy(cli.mac, sta, 6U); memcpy(cli.bssid, ap2_bssid, 6U);
+		(void)snprintf(cli.band, sizeof(cli.band), "5G"); cli.signal_dbm = -63; cli.rrm_capable = true;
+		zmeshd_roam_observe_sta(eng, ap2_al, 0, &cli, -74, -69, 1000ULL);
+		zmeshd_roam_observe_sta(eng, ap2_al, 0, &cli, -74, -69, 10000ULL);
+		/* Without 11k meas, -63 > -69 so no steer */
+		n = zmeshd_roam_arbitrate(eng, cands, 3U, true, true, -74, -69, 8, true, 10000ULL, plans, 2U);
+		assert(n == 0U);
+		/* With weak neighbor (-58 vs -63, diff 5 < 10), still no steer */
+		zmeshd_roam_record_beacon_meas(eng, sta, ap1_bssid, -58, 10000ULL);
+		n = zmeshd_roam_arbitrate(eng, cands, 3U, true, true, -74, -69, 8, true, 10500ULL, plans, 2U);
+		assert(n == 0U);
+		/* With strong neighbor (-42 vs -63, diff 21 >= 10), triggers soft_btm to ap1_bssid */
+		zmeshd_roam_record_beacon_meas(eng, sta, ap1_bssid, -42, 11000ULL);
+		n = zmeshd_roam_arbitrate(eng, cands, 3U, true, true, -74, -69, 8, true, 11100ULL, plans, 2U);
+		assert(n == 1U && memcmp(plans[0].req.dst_bssid, ap1_bssid, 6U) == 0);
+		/* Mark sent + fake datapath accept, then observe still on ap2_bssid >= 3s later */
+		zmeshd_roam_mark_btm_sent(eng, sta, ap2_al, ap2_bssid, ap1_al, ap1_bssid, false, 11100ULL);
+		zmeshd_roam_on_datapath_roam(eng, sta, 11400ULL);
+		assert(memcmp(eng->recent_events[(eng->trace_head + ZMESH_ROAM_TRACE_RING_SZ - 1U) % ZMESH_ROAM_TRACE_RING_SZ].dst_al, ap1_al, 6U) == 0);
+		zmeshd_roam_observe_sta(eng, ap2_al, 0, &cli, -74, -69, 15000ULL);
+		/* Now ap1_bssid is failed/skipped; next steer should pick ap1_bssid2 if measured strong */
+		zmeshd_roam_record_beacon_meas(eng, sta, ap1_bssid2, -45, 18500ULL);
+		n = zmeshd_roam_arbitrate(eng, cands, 3U, true, true, -74, -69, 8, true, 18600ULL, plans, 2U);
+		assert(n == 1U && memcmp(plans[0].req.dst_bssid, ap1_bssid2, 6U) == 0);
+		/* Strong cur (-45 vs -30): never steer */
+		cli.signal_dbm = -45;
+		zmeshd_roam_observe_sta(eng, ap1_al, 0, &cli, -74, -69, 25000ULL);
+		zmeshd_roam_record_beacon_meas(eng, sta, ap2_bssid, -30, 31000ULL);
+		n = zmeshd_roam_arbitrate(eng, cands, 3U, true, true, -74, -69, 8, true, 31500ULL, plans, 2U);
+		assert(n == 0U);
+		free(eng);
+	}
+}
+
 int main(void)
 {
 	(void)on_signal;
@@ -390,9 +580,12 @@ int main(void)
 	(void)serve_client;
 	(void)print_usage;
 
+	test_qsdk_hostapd_socket_discovery();
+	test_qsdk_wlanconfig_sta_overlay();
 	test_m2_r1_nr_encoding_and_opclass();
 	test_m2_r2_dirty_mac_and_split_ssid_counterproof();
 	test_m2_r3_r4_special_ssid_gc_frag_and_twin_hapd();
+	test_11k_beacon_and_roam_fixes();
 	printf("test_zmesh_roam_m2: ALL M2-R1..R4 POSITIVE & COUNTER-PROOF CHECKS PASSED\n");
 	return 0;
 }
