@@ -65,7 +65,7 @@ static zmesh_err_t zmesh_ext_decode(const struct zmesh_rx_frame *rx,
 	ev->node.light_state = -1;
 	ev->node.last_seen_ms = zmesh_mono_ms();
 	(void)snprintf(ev->source_proto, sizeof(ev->source_proto), "zmesh_ext");
-	(void)snprintf(ev->node.vendor, sizeof(ev->node.vendor), "ZMesh-Agent");
+	/* vendor is filled after TLV 0x15 extraction so peer vendor (e.g. Xiaomi) wins */
 	(void)snprintf(ev->node.model, sizeof(ev->node.model), "ZMesh-Ext-v1");
 	(void)snprintf(ev->node.proto_id, sizeof(ev->node.proto_id), "zmesh_ext");
 	ev->node.caps_mask |= (ZMESH_CAP_STEER | ZMESH_CAP_11R_FT |
@@ -87,6 +87,8 @@ static zmesh_err_t zmesh_ext_decode(const struct zmesh_rx_frame *rx,
 		 * BEFORE checking ZMesh-Ext sub-TLVs so multi-radio QWRT state is preserved!
 		 */
 		zmesh_1905_extract_topo_tlvs(rx->tlvs, &ev->node);
+		if (!ev->node.vendor[0])
+			(void)snprintf(ev->node.vendor, sizeof(ev->node.vendor), "ZMesh-Agent");
 
 		p = zmesh_ext_find_sub(rx->tlvs, ZMESH_EXT_SUB_TELEMETRY, NULL, &plen);
 		if (p && zmesh_ext_parse_telemetry(p, plen, &tel) == ZMESH_OK) {
@@ -123,6 +125,8 @@ static zmesh_err_t zmesh_ext_decode(const struct zmesh_rx_frame *rx,
 				ev->node.light_state = (caps.caps_bitmap & ZMESH_EXT_CAP_LED_STATE_ON) ? 1 : 0;
 			if (caps.caps_bitmap & ZMESH_EXT_CAP_BEACON_REPORT)
 				ev->node.caps_mask |= ZMESH_CAP_BEACON_REPORT;
+			if (caps.caps_bitmap & ZMESH_EXT_CAP_FRONTHAUL_SYNC)
+				ev->node.caps_mask |= ZMESH_CAP_FRONTHAUL_SYNC;
 			if (caps.caps_bitmap & ZMESH_EXT_CAP_LOCATE)
 				ev->node.caps_mask |= ZMESH_CAP_LOCATE;
 			if (caps.caps_bitmap & ZMESH_EXT_CAP_REBOOT)
@@ -170,6 +174,8 @@ static zmesh_err_t zmesh_ext_decode(const struct zmesh_rx_frame *rx,
 		}
 	}
 
+	if (!ev->node.vendor[0])
+		(void)snprintf(ev->node.vendor, sizeof(ev->node.vendor), "ZMesh-Agent");
 	ev->kind = ZMESH_IR_EV_NODE_SEEN;
 	(void)snprintf(ev->summary, sizeof(ev->summary),
 		       "ZMesh-Ext v1 CMDU 0x%04x", (unsigned)rx->msg_type);

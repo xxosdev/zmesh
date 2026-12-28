@@ -1002,6 +1002,119 @@ static void test_tplink_topo_link_metric_ap_cap_replies(void)
 }
 #endif
 
+
+static void test_zmesh_ext_vendor_phy_and_fronthaul_roundtrip(const char *mod_dir,
+							    const char *prof_dir)
+{
+	struct zmeshd_ir_ctx ctx;
+	struct zmesh_cmdu_writer w;
+	struct zmesh_cmdu_hdr hdr;
+	struct zmesh_tlv_index tlvs;
+	struct zmesh_rx_frame rx;
+	struct zmesh_ir_event ev;
+	struct zmesh_ext_caps_msg caps;
+	struct zmesh_ext_sta_phy_item phy_in[1], phy_out[4];
+	struct zmesh_ext_fronthaul_msg fh_in, fh_out;
+	uint8_t dev_id[192];
+	uint8_t buf[768];
+	uint8_t mac[6] = { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x01 };
+	const uint8_t *pl;
+	size_t len = 0U, plen = 0U, nphy = 0U;
+
+	zmeshd_ir_init(&ctx);
+	zmeshd_ir_register_builtins(&ctx);
+	(void)zmeshd_ir_scan_module_dir(&ctx, mod_dir);
+	(void)zmeshd_ir_scan_profile_dir(&ctx, prof_dir);
+
+	/* TLV 0x15 vendor ("Xiaomi") must win over generic "ZMesh-Agent" */
+	memset(dev_id, 0, sizeof(dev_id));
+	(void)snprintf((char *)dev_id, 64U, "MiRouter");
+	(void)snprintf((char *)dev_id + 64U, 64U, "Xiaomi");
+	(void)snprintf((char *)dev_id + 128U, 64U, "RA74");
+	memset(&caps, 0, sizeof(caps));
+	caps.caps_bitmap = ZMESH_EXT_CAP_FRONTHAUL_SYNC;
+	caps.proto_mode = ZMESH_PROTO_MODE_ZMESH_EXT;
+	(void)snprintf(caps.backend_id, sizeof(caps.backend_id), "qwrt");
+
+	zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_TOPO_RESPONSE, 100U,
+			ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_cmdu_put_tlv(&w, 0x15U, dev_id, sizeof(dev_id)) == ZMESH_OK);
+	assert(zmesh_ext_put_caps(&w, &caps, 0U) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &len) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tlvs) == ZMESH_OK);
+	memset(&rx, 0, sizeof(rx));
+	rx.ethertype = ZMESH_ETH_P_1905;
+	memcpy(rx.src_mac, mac, 6U);
+	rx.msg_type = hdr.msg_type;
+	rx.tlvs = &tlvs;
+	assert(zmeshd_ir_translate_rx(&ctx, &rx, &ev) == ZMESH_OK);
+	assert(strcmp(ev.node.vendor, "Xiaomi") == 0);
+	assert(strcmp(ev.node.model, "RA74") == 0);
+	assert((ev.node.caps_mask & ZMESH_CAP_FRONTHAUL_SYNC) != 0U);
+
+	/* STA_PHY roundtrip */
+	memcpy(phy_in[0].mac, mac, 6U);
+	phy_in[0].phy_gen = 6U;
+	zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_ASSOC_STA_METRICS_R, 101U,
+			ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_ext_put_sta_phy(&w, phy_in, 1U, 0U) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &len) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tlvs) == ZMESH_OK);
+	pl = zmesh_ext_find_sub(&tlvs, ZMESH_EXT_SUB_STA_PHY, NULL, &plen);
+	assert(pl != NULL);
+	assert(zmesh_ext_parse_sta_phy(pl, plen, phy_out, 4U, &nphy) == ZMESH_OK);
+	assert(nphy == 1U && phy_out[0].phy_gen == 6U);
+
+	/* FRONTHAUL_SYNC roundtrip */
+	memset(&fh_in, 0, sizeof(fh_in));
+	fh_in.guest_enabled = true;
+	fh_in.guest_isolate = true;
+	fh_in.guest_akm = ZMESH_AKM_PSK2;
+	(void)snprintf(fh_in.guest_ssid, sizeof(fh_in.guest_ssid), "Guest-UT");
+	(void)snprintf(fh_in.guest_key, sizeof(fh_in.guest_key), "12345678");
+	fh_in.acl_policy = 2U;
+	fh_in.acl_count = 1U;
+	memcpy(fh_in.acl_macs[0], mac, 6U);
+	zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_VENDOR_SPECIFIC, 102U,
+			ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_ext_put_fronthaul_sync(&w, &fh_in, 0U) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &len) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tlvs) == ZMESH_OK);
+	pl = zmesh_ext_find_sub(&tlvs, ZMESH_EXT_SUB_FRONTHAUL_SYNC, NULL, &plen);
+	assert(pl != NULL);
+	assert(zmesh_ext_parse_fronthaul_sync(pl, plen, &fh_out) == ZMESH_OK);
+	assert(fh_out.guest_enabled && fh_out.guest_isolate);
+	assert(strcmp(fh_out.guest_ssid, "Guest-UT") == 0);
+	assert(fh_out.acl_policy == 2U && fh_out.acl_count == 1U);
+
+	/* TLV 0x83 nbss=0 marks radio disabled; nbss=1 marks radio enabled */
+	{
+		uint8_t ob[24];
+		struct zmesh_node_ir nd;
+		uint8_t r0[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x01 };
+		uint8_t r1[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x02 };
+		memset(ob, 0, sizeof(ob));
+		ob[0] = 2U;
+		memcpy(ob + 1U, r0, 6U); ob[7] = 0U;
+		memcpy(ob + 8U, r1, 6U); ob[14] = 1U;
+		memcpy(ob + 15U, r1, 6U); ob[21] = 2U;
+		ob[22] = 'H'; ob[23] = 'i';
+		zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_TOPO_RESPONSE, 103U,
+				ZMESH_1905_FLAG_LAST_FRAG);
+		assert(zmesh_cmdu_put_tlv(&w, ZMESH_TLV_AP_OPER_BSS, ob, 24U) == ZMESH_OK);
+		assert(zmesh_cmdu_finish(&w, &len) == ZMESH_OK);
+		assert(zmesh_cmdu_parse(buf, len, &hdr, &tlvs) == ZMESH_OK);
+		memset(&nd, 0, sizeof(nd));
+		zmesh_1905_extract_topo_tlvs(&tlvs, &nd);
+		assert(nd.radio_count == 2U);
+		assert(nd.radios[0].disabled == true);
+		assert(nd.radios[1].disabled == false && strcmp(nd.radios[1].ssid, "Hi") == 0);
+	}
+
+	zmeshd_ir_destroy(&ctx);
+	printf("[PASS] ZMesh-Ext vendor preservation, STA_PHY, FRONTHAUL_SYNC & nbss=0 disabled radio\n");
+}
+
 int main(int argc, char **argv)
 {
 	const char *mod_dir = (argc > 1) ? argv[1] : "/tmp/zmesh-controller-build/modules";
@@ -1012,6 +1125,7 @@ int main(int argc, char **argv)
 	test_zmesh_ext_hmac_and_udp();
 	test_stateful_dispatch_and_1905_tlvs();
 	test_translator_routing(mod_dir, prof_dir);
+	test_zmesh_ext_vendor_phy_and_fronthaul_roundtrip(mod_dir, prof_dir);
 #ifdef ZMESH_BUILTIN_MOD_TPLINK_TPDS
 	test_tplink_cap_announce_not_adopted();
 	test_tplink_topo_link_metric_ap_cap_replies();
