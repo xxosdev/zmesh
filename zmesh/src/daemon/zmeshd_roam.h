@@ -29,7 +29,7 @@ extern "C" {
 #define ZMESH_ROAM_HARD_DWELL_MS     6000ULL
 #define ZMESH_ROAM_ANTI_PINGPONG_MS  120000ULL
 #define ZMESH_ROAM_ANTI_PINGPONG_RSSI_DBM -80
-#define ZMESH_ROAM_BCN_TTL_MS             15000ULL
+#define ZMESH_ROAM_BCN_TTL_MS             20000ULL
 #define ZMESH_ROAM_BCN_REQ_FAST_MS        4000ULL
 #define ZMESH_ROAM_BCN_REQ_MOD_MS         8000ULL
 #define ZMESH_ROAM_PREFER_MAX_CUR_DBM     -55
@@ -95,6 +95,7 @@ struct zmesh_sta_track_entry {
 	uint64_t last_bcn_req_ms;
 	uint8_t  next_bcn_cand_idx;
 	uint8_t  bcn_empty_streak;
+	bool     bcn_ever_replied;
 	/* Anti-ping-pong: previous owner before the latest cross-node roam */
 	uint8_t  prev_owner_al[6];
 	uint64_t prev_owner_ms;

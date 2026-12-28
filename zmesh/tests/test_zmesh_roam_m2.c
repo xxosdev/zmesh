@@ -568,6 +568,18 @@ static void test_11k_beacon_and_roam_fixes(void)
 		zmeshd_roam_record_beacon_meas(eng, sta, ap2_bssid, -30, 31000ULL);
 		n = zmeshd_roam_arbitrate(eng, cands, 3U, true, true, -74, -69, 8, true, 31500ULL, plans, 2U);
 		assert(n == 0U);
+		/* 11k-capable STA with expired measurements (>20s) at critical -86 dBm must NOT be blindly steered */
+		cli.signal_dbm = -86;
+		memcpy(cli.bssid, ap2_bssid, 6U);
+		zmeshd_roam_observe_sta(eng, ap2_al, 0, &cli, -74, -75, 60000ULL);
+		zmeshd_roam_observe_sta(eng, ap2_al, 0, &cli, -74, -75, 69000ULL);
+		zmeshd_roam_find_sta(eng, sta)->last_bcn_req_ms = 65000ULL;
+		n = zmeshd_roam_arbitrate(eng, cands, 3U, true, true, -74, -75, 8, true, 70000ULL, plans, 2U);
+		assert(n == 0U);
+		/* Once 11k hears ap1_bssid again at -58 dBm, steering immediately resumes toward ap1_bssid */
+		zmeshd_roam_record_beacon_meas(eng, sta, ap1_bssid, -58, 70500ULL);
+		n = zmeshd_roam_arbitrate(eng, cands, 3U, true, true, -74, -75, 8, true, 71000ULL, plans, 2U);
+		assert(n == 1U && memcmp(plans[0].req.dst_bssid, ap1_bssid, 6U) == 0);
 		free(eng);
 	}
 }

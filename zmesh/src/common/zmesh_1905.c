@@ -1092,6 +1092,13 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 				if (r) {
 					uint8_t ruid_band = 0U;
 					r->present = true;
+					if (nbss == 0U) {
+						r->disabled = true;
+						r->bssid_verified = false;
+						r->ssid[0] = '\0';
+					} else {
+						r->disabled = false;
+					}
 					if (zte_ruid_band(ruid, &ruid_band))
 						r->band = ruid_band;
 				}
@@ -1248,6 +1255,13 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 				if (r) {
 					uint8_t ruid_band = 0U;
 					r->present = true;
+					if (nbss == 0U) {
+						r->disabled = true;
+						r->bssid_verified = false;
+						r->ssid[0] = '\0';
+					} else {
+						r->disabled = false;
+					}
 					if (zte_ruid_band(ruid, &ruid_band))
 						r->band = ruid_band;
 				}
@@ -3786,4 +3800,193 @@ bool zmesh_parse_wifitool_bcnrpt_line(const char *line,
 	if (channel_out)
 		*channel_out = (uint8_t)ch;
 	return true;
+}
+
+/*
+ * ZMesh-Ext SubType 0x14 (ZMESH_EXT_SUB_STA_PHY)
+ *   body: count(1) + count * (sta_mac(6) + phy_gen(1))
+ */
+zmesh_err_t zmesh_ext_put_sta_phy(struct zmesh_cmdu_writer *w,
+				  const struct zmesh_ext_sta_phy_item *items,
+				  size_t count, uint8_t flags)
+{
+	uint8_t body[1 + 64 * 7];
+	size_t n = 0U, i;
+
+	if (!w || (count > 0U && !items))
+		return ZMESH_ERR_INVAL;
+	if (count > 64U)
+		count = 64U;
+	for (i = 0U; i < count; ++i) {
+		if (items[i].phy_gen == 0U)
+			continue;
+		memcpy(body + 1U + n * 7U, items[i].mac, 6U);
+		body[1U + n * 7U + 6U] = items[i].phy_gen;
+		n++;
+	}
+	if (n == 0U)
+		return ZMESH_OK;
+	body[0] = (uint8_t)n;
+	return put_ext_tlv(w, ZMESH_EXT_SUB_STA_PHY, flags,
+			   body, (uint16_t)(1U + n * 7U));
+}
+
+zmesh_err_t zmesh_ext_parse_sta_phy(const uint8_t *payload, size_t len,
+				    struct zmesh_ext_sta_phy_item *out,
+				    size_t max_items, size_t *count_out)
+{
+	size_t cnt, i, n = 0U;
+
+	if (count_out)
+		*count_out = 0U;
+	if (!payload || !out || len < 1U)
+		return ZMESH_ERR_PARSE;
+	cnt = payload[0];
+	if (1U + cnt * 7U > len)
+		return ZMESH_ERR_PARSE;
+	for (i = 0U; i < cnt && n < max_items; ++i) {
+		memcpy(out[n].mac, payload + 1U + i * 7U, 6U);
+		out[n].phy_gen = payload[1U + i * 7U + 6U];
+		n++;
+	}
+	if (count_out)
+		*count_out = n;
+	return ZMESH_OK;
+}
+
+/*
+ * ZMesh-Ext SubType 0x15 (ZMESH_EXT_SUB_FRONTHAUL_SYNC)
+ *   body: flags(1) | guest_akm(1) | gssid_len(1) | gssid | gkey_len(1) | gkey
+ *         | iot_akm(1) | issid_len(1) | issid | ikey_len(1) | ikey
+ *         | acl_policy(1) | acl_count(1) | acl_macs[acl_count * 6]
+ */
+zmesh_err_t zmesh_ext_put_fronthaul_sync(struct zmesh_cmdu_writer *w,
+					 const struct zmesh_ext_fronthaul_msg *msg,
+					 uint8_t flags)
+{
+	uint8_t body[420];
+	uint8_t fh_flags = 0U;
+	size_t off = 0U, gl, gk, il, ik, ac;
+	zmesh_err_t rc;
+
+	if (!w || !msg)
+		return ZMESH_ERR_INVAL;
+	gl = strnlen(msg->guest_ssid, 32U);
+	gk = strnlen(msg->guest_key, 64U);
+	il = strnlen(msg->iot_ssid, 32U);
+	ik = strnlen(msg->iot_key, 64U);
+	ac = (msg->acl_count <= ZMESH_EXT_ACL_MAX) ? msg->acl_count : ZMESH_EXT_ACL_MAX;
+	if (msg->guest_enabled && gl > 0U)
+		fh_flags |= ZMESH_EXT_FH_F_GUEST_EN;
+	if (msg->iot_enabled && il > 0U)
+		fh_flags |= ZMESH_EXT_FH_F_IOT_EN;
+	if (msg->guest_isolate)
+		fh_flags |= ZMESH_EXT_FH_F_GUEST_ISO;
+
+	body[off++] = fh_flags;
+	body[off++] = msg->guest_akm;
+	body[off++] = (uint8_t)gl;
+	if (gl > 0U) {
+		memcpy(body + off, msg->guest_ssid, gl);
+		off += gl;
+	}
+	body[off++] = (uint8_t)gk;
+	if (gk > 0U) {
+		memcpy(body + off, msg->guest_key, gk);
+		off += gk;
+	}
+	body[off++] = msg->iot_akm;
+	body[off++] = (uint8_t)il;
+	if (il > 0U) {
+		memcpy(body + off, msg->iot_ssid, il);
+		off += il;
+	}
+	body[off++] = (uint8_t)ik;
+	if (ik > 0U) {
+		memcpy(body + off, msg->iot_key, ik);
+		off += ik;
+	}
+	body[off++] = (ac > 0U && msg->acl_policy <= 2U) ? msg->acl_policy : 0U;
+	body[off++] = (uint8_t)ac;
+	if (ac > 0U) {
+		memcpy(body + off, msg->acl_macs, ac * 6U);
+		off += ac * 6U;
+	}
+	rc = put_ext_tlv(w, ZMESH_EXT_SUB_FRONTHAUL_SYNC, flags, body, (uint16_t)off);
+	zmesh_wipe_secret(body, sizeof(body));
+	return rc;
+}
+
+zmesh_err_t zmesh_ext_parse_fronthaul_sync(const uint8_t *payload, size_t len,
+					   struct zmesh_ext_fronthaul_msg *out)
+{
+	size_t off = 0U, gl, gk, il, ik, ac;
+	uint8_t fh_flags;
+
+	if (!payload || !out || len < 8U)
+		return ZMESH_ERR_PARSE;
+	memset(out, 0, sizeof(*out));
+	fh_flags = payload[off++];
+	out->guest_enabled = (fh_flags & ZMESH_EXT_FH_F_GUEST_EN) != 0U;
+	out->iot_enabled   = (fh_flags & ZMESH_EXT_FH_F_IOT_EN) != 0U;
+	out->guest_isolate = (fh_flags & ZMESH_EXT_FH_F_GUEST_ISO) != 0U;
+
+	out->guest_akm = payload[off++];
+	if (off >= len)
+		return ZMESH_ERR_PARSE;
+	gl = payload[off++];
+	if (gl > 32U || off + gl > len)
+		return ZMESH_ERR_PARSE;
+	if (gl > 0U) {
+		memcpy(out->guest_ssid, payload + off, gl);
+		off += gl;
+	}
+	out->guest_ssid[gl] = '\0';
+
+	if (off >= len)
+		return ZMESH_ERR_PARSE;
+	gk = payload[off++];
+	if (gk > 64U || off + gk > len)
+		return ZMESH_ERR_PARSE;
+	if (gk > 0U) {
+		memcpy(out->guest_key, payload + off, gk);
+		off += gk;
+	}
+	out->guest_key[gk] = '\0';
+
+	if (off + 2U > len)
+		return ZMESH_ERR_PARSE;
+	out->iot_akm = payload[off++];
+	il = payload[off++];
+	if (il > 32U || off + il > len)
+		return ZMESH_ERR_PARSE;
+	if (il > 0U) {
+		memcpy(out->iot_ssid, payload + off, il);
+		off += il;
+	}
+	out->iot_ssid[il] = '\0';
+
+	if (off >= len)
+		return ZMESH_ERR_PARSE;
+	ik = payload[off++];
+	if (ik > 64U || off + ik > len)
+		return ZMESH_ERR_PARSE;
+	if (ik > 0U) {
+		memcpy(out->iot_key, payload + off, ik);
+		off += ik;
+	}
+	out->iot_key[ik] = '\0';
+
+	if (off + 2U > len)
+		return ZMESH_ERR_PARSE;
+	out->acl_policy = payload[off++];
+	ac = payload[off++];
+	if (out->acl_policy > 2U || ac > ZMESH_EXT_ACL_MAX || off + ac * 6U > len)
+		return ZMESH_ERR_PARSE;
+	out->acl_count = (uint8_t)ac;
+	if (ac > 0U)
+		memcpy(out->acl_macs, payload + off, ac * 6U);
+	if (ac == 0U)
+		out->acl_policy = 0U;
+	return ZMESH_OK;
 }
