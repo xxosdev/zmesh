@@ -205,6 +205,9 @@ struct zmeshd_state {
 	char                       cluster_state_path[160];
 	int8_t                     node_ft_pushed[ZMESH_MAX_NODES];
 	uint16_t                   node_ft_mdid[ZMESH_MAX_NODES];
+	uint32_t                   node_fh_pushed_crc[ZMESH_MAX_NODES];
+	bool                       node_fh_pushed_valid[ZMESH_MAX_NODES];
+	struct zmesh_ext_fronthaul_msg fh_sync_scratch;
 	struct zmesh_node_renew    node_renew[ZMESH_MAX_NODES]; /* parallel to nodes[] */
 	uint32_t                   profile_crc; /* names and keys node_renew[] is about */
 	uint32_t                   profile_crc_all; /* the same with what zte_acd adds */
@@ -874,6 +877,14 @@ static void send_ap_cap_query_to(struct zmeshd_state *st, const uint8_t dst_mac[
 	}
 }
 
+static bool is_generic_vendor_name(const char *v)
+{
+	if (!v || !v[0])
+		return true;
+	return strcmp(v, "WFA EasyMesh") == 0 ||
+	       strcmp(v, "ZMesh-Agent") == 0;
+}
+
 static bool is_generic_model_name(const char *m)
 {
 	size_t len;
@@ -1154,8 +1165,7 @@ static int upsert_node_idx(struct zmeshd_state *st,
 		if (in->name[0])
 			(void)snprintf(dst->name, sizeof(dst->name), "%s", in->name);
 		if (in->vendor[0] &&
-		    !(strcmp(in->vendor, "WFA EasyMesh") == 0 && dst->vendor[0] &&
-		      strcmp(dst->vendor, "WFA EasyMesh") != 0))
+		    (!dst->vendor[0] || !is_generic_vendor_name(in->vendor)))
 			(void)snprintf(dst->vendor, sizeof(dst->vendor), "%s", in->vendor);
 		if (in->model[0] && (!dst->model[0] || !is_generic_model_name(in->model)))
 			(void)snprintf(dst->model, sizeof(dst->model), "%s", in->model);
@@ -1229,6 +1239,15 @@ static int upsert_node_idx(struct zmeshd_state *st,
 				}
 				if (dr) {
 					dr->present = true;
+					if (sr->disabled) {
+						dr->disabled = true;
+						dr->channel = 0U;
+						dr->txpower = 0;
+						dr->ssid[0] = '\0';
+						dr->bssid_verified = false;
+					} else if (sr->bssid_verified || sr->ssid[0] || sr->channel > 0U) {
+						dr->disabled = false;
+					}
 					if (sr->channel > 0U) {
 						dr->band = sr->band;
 						if (sr->band_locked)
@@ -3310,7 +3329,7 @@ static void zmeshd_run_beacon_probe_tick(struct zmeshd_state *st, uint64_t now_m
 			continue;
 		wait_iv = (cur_rssi <= -65) ? ZMESH_ROAM_BCN_REQ_FAST_MS : ZMESH_ROAM_BCN_REQ_MOD_MS;
 		if (e->bcn_empty_streak >= 3U)
-			wait_iv = 60000ULL;
+			wait_iv = e->bcn_ever_replied ? 15000ULL : 60000ULL;
 		if (e->last_bcn_req_ms != 0ULL && now_ms >= e->last_bcn_req_ms &&
 		    now_ms - e->last_bcn_req_ms < wait_iv)
 			continue;
@@ -3604,10 +3623,24 @@ static void parse_assoc_clients_tlv(struct zmeshd_state *st, int idx,
 }
 
 ZMESH_NOINLINE
+static const char *phy_gen_to_str(uint8_t gen)
+{
+	switch (gen) {
+	case 7U: return "11be";
+	case 6U: return "11ax";
+	case 5U: return "11ac";
+	case 4U: return "11n";
+	case 1U: return "11a/g";
+	default: return "";
+	}
+}
+
 static void parse_sta_link_metrics_tlvs(struct zmeshd_state *st, int idx,
 					const struct zmesh_tlv_index *tlvs)
 {
 	uint16_t ti;
+	const uint8_t *p_phy;
+	size_t phy_len = 0U;
 
 	if (!st || idx < 0 || (size_t)idx >= st->node_count || !tlvs)
 		return;
@@ -3660,6 +3693,29 @@ static void parse_sta_link_metrics_tlvs(struct zmeshd_state *st, int idx,
 					}
 				}
 				break;
+			}
+		}
+	}
+	p_phy = zmesh_ext_find_sub(tlvs, ZMESH_EXT_SUB_STA_PHY, NULL, &phy_len);
+	if (p_phy && phy_len >= 1U) {
+		struct zmesh_ext_sta_phy_item items[ZMESH_MAX_REMOTE_CLIENTS];
+		size_t nphy = 0U, k;
+		if (zmesh_ext_parse_sta_phy(p_phy, phy_len, items,
+					    ZMESH_MAX_REMOTE_CLIENTS, &nphy) == ZMESH_OK) {
+			uint8_t c, cnt = st->node_client_cnt[idx];
+			for (k = 0U; k < nphy; ++k) {
+				const char *pm = phy_gen_to_str(items[k].phy_gen);
+				if (!pm[0])
+					continue;
+				for (c = 0U; c < cnt && c < ZMESH_MAX_REMOTE_CLIENTS; ++c) {
+					struct zmesh_remote_sta *rs = &st->node_clients[idx][c];
+					if (memcmp(rs->info.mac, items[k].mac, 6U) == 0) {
+						(void)snprintf(rs->info.phy_mode,
+							       sizeof(rs->info.phy_mode),
+							       "%s", pm);
+						break;
+					}
+				}
 			}
 		}
 	}
@@ -3743,6 +3799,7 @@ static void age_nodes(struct zmeshd_state *st, uint64_t now_ms)
 		    now_ms - st->nodes[i].last_seen_ms > ZMESH_NODE_TIMEOUT_MS) {
 			st->nodes[i].online = false;
 			st->nodes[i].nr_pushed_hash = 0U;
+			st->node_fh_pushed_valid[i] = false;
 			/*
 			 * An OpenWrt node keeps its settings in UCI. Sending FT
 			 * again would write the whole Wi-Fi profile there and
@@ -5155,6 +5212,103 @@ static bool renew_node_ok(struct zmeshd_state *st, const struct zmesh_node_ir *n
  * a node that was silent for a while, so an absence does not use them up. One
  * node per tick, so several do not run WSC at the same moment.
  */
+
+static void build_ext_fronthaul_msg(const struct zmeshd_state *st,
+				    struct zmesh_ext_fronthaul_msg *out)
+{
+	size_t n;
+
+	memset(out, 0, sizeof(*out));
+	if (st->fh_cfg.guest.ssid[0] != '\0') {
+		out->guest_enabled = true;
+		out->guest_isolate = true;
+		out->guest_akm = st->fh_cfg.guest.akm_mask;
+		(void)snprintf(out->guest_ssid, sizeof(out->guest_ssid), "%s",
+			       st->fh_cfg.guest.ssid);
+		(void)snprintf(out->guest_key, sizeof(out->guest_key), "%s",
+			       st->fh_cfg.guest.passphrase);
+	}
+	if (st->fh_cfg.iot.ssid[0] != '\0') {
+		out->iot_enabled = true;
+		out->iot_akm = st->fh_cfg.iot.akm_mask;
+		(void)snprintf(out->iot_ssid, sizeof(out->iot_ssid), "%s",
+			       st->fh_cfg.iot.ssid);
+		(void)snprintf(out->iot_key, sizeof(out->iot_key), "%s",
+			       st->fh_cfg.iot.passphrase);
+	}
+	n = st->fh.acl_cnt;
+	if (n > ZMESH_EXT_ACL_MAX)
+		n = ZMESH_EXT_ACL_MAX;
+	if (n > 0U && st->fh_cfg.acl_policy > 0U) {
+		out->acl_policy = st->fh_cfg.acl_policy;
+		out->acl_count = (uint8_t)n;
+		memcpy(out->acl_macs, st->fh.acl_macs, n * 6U);
+	}
+}
+
+static uint32_t calc_fh_sync_crc(const struct zmesh_ext_fronthaul_msg *m)
+{
+	uint32_t crc = 0xFFFFFFFFU;
+	crc = nr_crc32_step(crc, &m->guest_enabled, sizeof(m->guest_enabled));
+	crc = nr_crc32_step(crc, &m->guest_isolate, sizeof(m->guest_isolate));
+	crc = nr_crc32_step(crc, &m->guest_akm, sizeof(m->guest_akm));
+	crc = nr_crc32_step(crc, m->guest_ssid, sizeof(m->guest_ssid));
+	crc = nr_crc32_step(crc, m->guest_key, sizeof(m->guest_key));
+	crc = nr_crc32_step(crc, &m->iot_enabled, sizeof(m->iot_enabled));
+	crc = nr_crc32_step(crc, &m->iot_akm, sizeof(m->iot_akm));
+	crc = nr_crc32_step(crc, m->iot_ssid, sizeof(m->iot_ssid));
+	crc = nr_crc32_step(crc, m->iot_key, sizeof(m->iot_key));
+	crc = nr_crc32_step(crc, &m->acl_policy, sizeof(m->acl_policy));
+	crc = nr_crc32_step(crc, &m->acl_count, sizeof(m->acl_count));
+	if (m->acl_count > 0U)
+		crc = nr_crc32_step(crc, m->acl_macs, (size_t)m->acl_count * 6U);
+	return crc;
+}
+
+ZMESH_NOINLINE
+static void push_fronthaul_sync_to_nodes(struct zmeshd_state *st)
+{
+	struct zmesh_ext_fronthaul_msg *msg;
+	uint32_t crc;
+	size_t i;
+
+	if (!st || st->role != ZMESH_ROLE_CONTROLLER || !st->net.l2_active)
+		return;
+	msg = &st->fh_sync_scratch;
+	build_ext_fronthaul_msg(st, msg);
+	crc = calc_fh_sync_crc(msg);
+	for (i = 0U; i < st->node_count && i < ZMESH_MAX_NODES; ++i) {
+		const struct zmesh_node_ir *nd = &st->nodes[i];
+		struct zmesh_cmdu_writer w;
+		size_t ql = 0U;
+
+		if (!nd->online)
+			continue;
+		if (strcmp(nd->proto_id, "zmesh_ext") != 0)
+			continue;
+		if ((nd->caps_mask & ZMESH_CAP_FRONTHAUL_SYNC) == 0U)
+			continue;
+		if (host_is_node_unbound(st, nd->al_mac))
+			continue;
+		if (st->node_fh_pushed_valid[i] && st->node_fh_pushed_crc[i] == crc)
+			continue;
+
+		zmesh_cmdu_init(&w, st->tx_frag_buf, sizeof(st->tx_frag_buf),
+				ZMESH_CMDU_VENDOR_SPECIFIC, host_next_mid(st),
+				ZMESH_1905_FLAG_LAST_FRAG);
+		if (zmesh_ext_put_fronthaul_sync(&w, msg, 0U) == ZMESH_OK &&
+		    zmesh_cmdu_finish(&w, &ql) == ZMESH_OK) {
+			if (zmeshd_net_send_l2(&st->net, nd->al_mac, ZMESH_ETH_P_1905,
+					       st->tx_frag_buf, ql) == (int)ZMESH_OK) {
+				st->node_fh_pushed_valid[i] = true;
+				st->node_fh_pushed_crc[i] = crc;
+			}
+			zmesh_wipe_secret(st->tx_frag_buf, ql);
+		}
+	}
+	zmesh_wipe_secret(msg, sizeof(*msg));
+}
+
 static void renew_tick(struct zmeshd_state *st, uint64_t now_ms)
 {
 	static const uint32_t wait_ms[4] = { ZMESH_RENEW_WAIT_MS, 30000U, 60000U, 300000U };
@@ -6427,6 +6581,7 @@ int main(int argc, char **argv)
 			enrolled_load(st);
 			renew_profile_loaded(st);
 #endif
+			push_fronthaul_sync_to_nodes(st);
 		}
 
 		idx_ipc = (int)nfds;
@@ -6579,6 +6734,7 @@ int main(int argc, char **argv)
 			zmeshd_ir_dispatch_tick(&st->ir, &host, st->nodes, st->node_count);
 			zmeshd_reconcile_ft_state(st, now);
 			zmeshd_reconcile_11k_neighbors(st, now, false);
+			push_fronthaul_sync_to_nodes(st);
 			if (st->net.l2_active && st->role == ZMESH_ROLE_CONTROLLER) {
 				for (ni = 0U; ni < st->node_count; ++ni) {
 					struct zmesh_node_ir *nd = &st->nodes[ni];
@@ -6685,6 +6841,7 @@ static void zmeshd_no_main_keep_refs(void)
 	(void)zmeshd_reconcile_11k_neighbors;
 	(void)zmeshd_run_roam_arbitrator_tick;
 	(void)zmeshd_run_beacon_probe_tick;
+	(void)push_fronthaul_sync_to_nodes;
 #ifndef ZMESH_NO_WSC
 	(void)renew_tick;
 #endif

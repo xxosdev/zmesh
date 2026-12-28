@@ -63,6 +63,7 @@ typedef enum {
 #define ZMESH_CAP_LOCATE         (1U << 7)
 #define ZMESH_CAP_11R_FT         (1U << 8)
 #define ZMESH_CAP_BEACON_REPORT  (1U << 9)
+#define ZMESH_CAP_FRONTHAUL_SYNC (1U << 10)
 
 #define ZMESH_MAX_PORTS          12U
 #define ZMESH_MAX_NR_ENTRIES     12U

@@ -1470,7 +1470,11 @@ function read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set) {
 					[ 'auto', '36', '40', '44', '48', '52', '56', '60', '64', '100', '104', '108', '112', '116', '120', '124', '128', '132', '136', '140', '144', '149', '153', '157', '161', '165' ],
 				supported_htmodes: (band_key == '2g') ?
 					[ 'HE40', 'HT40', 'HE20', 'HT20' ] :
-					[ 'EHT160', 'HE160', 'HE80', 'HE40', 'HE20' ]
+					((index(uc(htmode_str || ''), 'EHT') == 0) ?
+						[ 'EHT160', 'HE160', 'HE80', 'HE40', 'HE20' ] :
+						((index(uc(htmode_str || ''), 'VHT') == 0) ?
+							[ 'VHT160', 'VHT80', 'VHT40', 'VHT20' ] :
+							[ 'HE160', 'HE80', 'HE40', 'HE20' ]))
 			});
 		}
 
@@ -1563,7 +1567,11 @@ function read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set) {
 					[ 'auto', '36', '40', '44', '48', '52', '56', '60', '64', '100', '104', '108', '112', '116', '120', '124', '128', '132', '136', '140', '144', '149', '153', '157', '161', '165' ],
 				supported_htmodes: (band_key == '2g') ?
 					[ 'HE40', 'HT40', 'HE20', 'HT20' ] :
-					[ 'EHT160', 'HE160', 'HE80', 'HE40', 'HE20' ]
+					((index(uc(s.htmode || ''), 'EHT') == 0) ?
+						[ 'EHT160', 'HE160', 'HE80', 'HE40', 'HE20' ] :
+						((index(uc(s.htmode || ''), 'VHT') == 0) ?
+							[ 'VHT160', 'VHT80', 'VHT40', 'VHT20' ] :
+							[ 'HE160', 'HE80', 'HE40', 'HE20' ]))
 			});
 		});
 	}
@@ -1733,15 +1741,18 @@ function normalize_remote_radios(raw_radios, norm_proto, ov, is_online_node) {
 				subband = (band_key == '5g' && count_5g >= 2 && ch_num >= 100) ? '5gh' : band_key;
 			const ov_k = 'band_' + (subband == '5gh' ? '5gh' : band_key);
 
-			const channel = ch_raw || ov[`${ov_k}_channel`] || 'auto';
+			const is_live_dis = !!rad.disabled;
+			const channel = is_live_dis ? (ch_raw || 'auto') : (ch_raw || ov[`${ov_k}_channel`] || 'auto');
 			const raw_bw = +(rad.bw_mhz || 0);
 			const htmode = trim('' + (rad.htmode || '')) ||
-				(raw_bw > 0 ? infer_htmode_from_bw(raw_bw, band_key) : (ov[`${ov_k}_htmode`] || infer_htmode_from_bw(0, band_key)));
+				(raw_bw > 0 ? infer_htmode_from_bw(raw_bw, band_key) : (is_live_dis ? infer_htmode_from_bw(0, band_key) : (ov[`${ov_k}_htmode`] || infer_htmode_from_bw(0, band_key))));
 			const bw_mhz = (raw_bw > 0) ? raw_bw : infer_bw_from_htmode(htmode, band_key);
-			const is_eht = (index(uc(htmode), 'EHT') == 0);
+			const uht = uc(htmode);
+			const is_eht = (index(uht, 'EHT') == 0);
+			const is_vht = (index(uht, 'VHT') == 0);
 
 			const live_pwr = (rad.txpower != null && +rad.txpower > 0) ? +rad.txpower : 0;
-			const txpower = live_pwr > 0 ? live_pwr : (is_tp ? 0 : +(ov[`${ov_k}_txpower`] || 0));
+			const txpower = live_pwr > 0 ? live_pwr : ((is_tp || is_live_dis) ? 0 : +(ov[`${ov_k}_txpower`] || 0));
 			const power_level = lc(trim('' + (rad.power_level || ov[`${ov_k}_power_level`] || '')));
 			let txpower_label = trim('' + (rad.txpower_label || ''));
 			if (!length(txpower_label))
@@ -1761,7 +1772,9 @@ function normalize_remote_radios(raw_radios, norm_proto, ov, is_online_node) {
 					? [ 'auto', 'EHT320', 'EHT160', 'HE160', 'HE80' ]
 					: (is_tp_or_oem
 						? (is_eht ? [ 'auto', 'EHT160', 'HE160', 'HE80', 'HE40', 'HE20' ] : [ 'auto', 'HE160', 'HE80', 'HE40', 'HE20' ])
-						: [ 'EHT160', 'HE160', 'HE80', 'HE40', 'HE20' ]));
+						: (is_eht ? [ 'EHT160', 'HE160', 'HE80', 'HE40', 'HE20' ]
+							: (is_vht ? [ 'VHT160', 'VHT80', 'VHT40', 'VHT20' ]
+								: [ 'HE160', 'HE80', 'HE40', 'HE20' ]))));
 
 			push(out, {
 				section: rad.section || ('radio' + (subband == '5gh' ? '5gh' : band_key)),
@@ -1826,7 +1839,9 @@ function normalize_remote_radios(raw_radios, norm_proto, ov, is_online_node) {
 					: [ 'auto', '36', '40', '44', '48', '52', '56', '60', '64', '100', '104', '108', '112', '116', '120', '124', '128', '132', '136', '140', '144', '149', '153', '157', '161', '165' ],
 				supported_htmodes: is_tp_or_oem
 					? [ 'auto', 'HE160', 'HE80', 'HE40', 'HE20' ]
-					: [ 'EHT160', 'HE160', 'HE80', 'HE40', 'HE20' ]
+					: ((index(uc(ov.band_5g_htmode || ''), 'EHT') == 0)
+						? [ 'EHT160', 'HE160', 'HE80', 'HE40', 'HE20' ]
+						: [ 'HE160', 'HE80', 'HE40', 'HE20' ])
 			}
 		];
 	}
@@ -2013,7 +2028,8 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 		const is_online_node = (r.online !== false);
 		const norm_bh = normalize_backhaul(r.backhaul_type);
 		const bh_port = fdb_map[am] || r.backhaul_port || '';
-		const bh_spd = bh_port ? (port_info.speed_by_if[bh_port] || 0) : 0;
+		const bh_phys = bh_port ? split(bh_port, '.')[0] : '';
+		const bh_spd = bh_port ? (port_info.speed_by_if[bh_port] || port_info.speed_by_if[bh_phys] || 0) : 0;
 
 		if (is_online_node && length(bh_port) > 0 && !is_wireless_bridge_port(bh_port) && norm_bh == 'wired')
 			port_node_count[bh_port] = (port_node_count[bh_port] || 0) + 1;
@@ -3718,6 +3734,19 @@ const methods = {
 				const is_remote = (!alias_only && valid_mac(nid) && nid != local_id);
 
 				if (is_remote) {
+					const live_dis = {};
+					const nd_res = call_ctl([ 'nodes' ]);
+					if (nd_res.ok && type(nd_res.result?.nodes) == 'array') {
+						for (let nd in nd_res.result.nodes) {
+							if (lc(nd.al_mac || nd.node_id || '') != nid)
+								continue;
+							for (let rr in (nd.radios || [])) {
+								const rb = normalize_radio_band(rr.band);
+								live_dis[rb] = !!rr.disabled;
+							}
+							break;
+						}
+					}
 					for (let b in [ '2g', '5g', '5gh', '6g' ]) {
 						const k = `band_${b}`;
 						const rpc_band = (b == '5gh') ? '5g' : b;
@@ -3750,7 +3779,7 @@ const methods = {
 							const dis = (p[`${k}_disabled`] != null) ? !!p[`${k}_disabled`] : null;
 							const ch_changed = (ch != null && ch != (prev_ov[`${k}_channel`] || ''));
 							const ht_changed = (ht != null && ht != (prev_ov[`${k}_htmode`] || ''));
-							const dis_changed = (dis != null && (dis ? '1' : '0') != (prev_ov[`${k}_disabled`] || '0'));
+							const dis_changed = (dis != null && ((dis ? '1' : '0') != (prev_ov[`${k}_disabled`] || '0') || (live_dis[rpc_band] != null && dis != live_dis[rpc_band])));
 							if (ch_changed || ht_changed || dis_changed || (ch != null && length(ch) > 0) || (ht != null && length(ht) > 0)) {
 								const rcfg = { band: rpc_band };
 								if (ch != null && length(ch) > 0)

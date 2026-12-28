@@ -709,6 +709,7 @@ void zmeshd_roam_record_beacon_meas(struct zmeshd_roam_engine *eng,
 		return;
 	eng->beacon_reps_rx++;
 	e->bcn_empty_streak = 0U;
+	e->bcn_ever_replied = true;
 	e->cap_flags |= ZMESH_STA_CAP_RRM;
 	for (i = 0U; i < ZMESH_ROAM_STA_NBR_SLOTS; ++i) {
 		if (memcmp(e->nbr_meas[i].bssid, bssid, 6U) == 0) {
@@ -887,8 +888,6 @@ static bool evaluate_one_sta_plan(const struct zmeshd_roam_engine *eng,
 			    cj->chan_util_pct >= 65U ||
 			    !zmeshd_roam_can_band_steer_up(eng, e, cur->proto_id, now_ms))
 				continue;
-		} else {
-			has_remote_cand = true;
 		}
 
 		{
@@ -904,7 +903,13 @@ static bool evaluate_one_sta_plan(const struct zmeshd_roam_engine *eng,
 					ctmp.est_sta_rssi_dbm = meas;
 					cuse = &ctmp;
 					is_meas = true;
+				} else if (e->bcn_ever_replied &&
+					   (e->last_bcn_req_ms == 0ULL ||
+					    (now_ms >= e->last_bcn_req_ms &&
+					     now_ms - e->last_bcn_req_ms <= 90000ULL))) {
+					continue;
 				}
+				has_remote_cand = true;
 			}
 			sj = zmeshd_roam_score_bss(eng, e, cur->slot, cur_rssi, false, cuse,
 						   cross_baseline);
